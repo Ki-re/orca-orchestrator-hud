@@ -28,7 +28,8 @@ test('worker module activates cleanly and exposes handlers without refusals', as
       notifyOnNeedsYou: true,
       slotCommand: '',
       slotWorkingDir: '',
-      maxSlots: 0
+      maxSlots: 0,
+      issueUrlTemplate: ''
     },
     results: {
       'workspace.list': { workspaces: [], truncated: false },
@@ -78,7 +79,8 @@ test('controller merges bot items, slots, stall notifications, and live agent ev
         notifyOnNeedsYou: true,
         slotCommand: 'slots-cli status',
         slotWorkingDir: '',
-        maxSlots: 4
+        maxSlots: 4,
+        issueUrlTemplate: 'https://linear.app/acme/issue/{key}'
       }),
       set: async () => {},
       onDidChange: () => ({ dispose() {} })
@@ -158,6 +160,7 @@ test('controller merges bot items, slots, stall notifications, and live agent ev
               title: 'APP-2 Choose migration order',
               status: 'needs-you',
               note: 'Approve approach?',
+              issueUrl: 'https://linear.app/acme/issue/APP-2/explicit-slug',
               updatedAt: NOW - 5 * MIN
             }
           ]
@@ -194,6 +197,11 @@ test('controller merges bot items, slots, stall notifications, and live agent ev
   assert.equal(first.summary.needsYou, 1)
   assert.equal(first.summary.slotsRunning, 1)
   assert.equal(first.items[0].workspaceId, 'ws-1')
+  assert.equal(first.items[0].issueKey, 'APP-1')
+  assert.equal(first.items[0].issueUrl, 'https://linear.app/acme/issue/APP-1')
+  assert.equal(first.items[1].issueUrl, 'https://linear.app/acme/issue/APP-2/explicit-slug')
+  assert.equal(first.slots.rows[0].issueKey, 'APP-1')
+  assert.equal(first.slots.rows[0].issueUrl, 'https://linear.app/acme/issue/APP-1')
   assert.equal(notifyCalls.length, 2)
 
   // Second refresh must deduplicate existing stall/needs-you alerts.
@@ -211,6 +219,7 @@ test('controller merges bot items, slots, stall notifications, and live agent ev
   })
   assert.equal(controller.getSnapshot().summary.stalled, 0)
   assert.equal(controller.getSnapshot().summary.working, 1)
+  assert.equal(controller.getSnapshot().agents[0].issueUrl, 'https://linear.app/acme/issue/APP-1')
 
   const focusHandler = requestHandlers.get('hud.focus')
   assert.ok(focusHandler)

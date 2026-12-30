@@ -5,7 +5,7 @@ A lightweight Orca plugin that gives you an always-visible control room for Orca
 ## Features
 
 - **Status bar pill:** Shows live counts (`stalled · needs you · working · waiting · slots`) right in Orca's status bar, color-coded by urgency. Click it or press `Cmd+Shift+O` (`Ctrl+Shift+O`) to open/refresh.
-- **Bot Items view:** Searchable, filterable list of open bot items with PR links, latest stage note/comment, relative age, and one-click **Jump** to the linked workspace or terminal.
+- **Bot Items view:** Searchable, filterable list of open bot items with issue-tracker links (Linear, Jira, GitHub/GitLab), PR links, latest stage note/comment, relative age, and one-click **Jump** to the linked workspace or terminal.
 - **Fleet activity view:** Live chat and terminal agents sorted by attention priority (`blocked`/`waiting` first, then `working`), showing branch, stage comment, last assistant message, token count (when reported), and **Open**.
 - **Stall detection & alerts:** Flags `in-progress` items with no matching active agent past a configurable threshold, highlights them in a callout, and sends a deduplicated desktop notification once per stall or new `Needs you` item.
 - **Optional slot-pool tab:** Point `slotCommand` (e.g. `make status`) and `slotWorkingDir` at any script returning JSON or a whitespace-aligned table to track slot utilization against `maxSlots`.
@@ -15,10 +15,10 @@ A lightweight Orca plugin that gives you an always-visible control room for Orca
 
 ### From the Orca Plugin Directory
 
-Browse `https://www.onorca.dev/plugins/erikbatiste/orca-orchestrator-hud` or install directly via Git URL in **Settings → Plugins**:
+Browse `https://www.onorca.dev/plugins/Ki-re/orca-orchestrator-hud` or install directly via Git URL in **Settings → Plugins**:
 
 ```text
-https://github.com/erikbatiste/orca-orchestrator-hud
+https://github.com/Ki-re/orca-orchestrator-hud
 ```
 
 ### Local development
@@ -43,6 +43,7 @@ Configure under **Settings → Plugins → Orchestrator HUD**:
 | `slotCommand` | `""` | Optional status command (JSON or table output) |
 | `slotWorkingDir` | `""` | Optional working directory for `slotCommand` |
 | `maxSlots` | `0` | Optional capacity limit for progress bar & status bar pill |
+| `issueUrlTemplate` | `""` | Optional URL template (with `{key}`) to link detected issue keys like `APP-42` to Linear, Jira, or another tracker |
 
 ### Slot status JSON format
 

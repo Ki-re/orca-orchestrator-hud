@@ -225,8 +225,18 @@ function ItemsTab({ snap }: { snap: HudSnapshot }) {
                     {detail}
                   </Text>
                 ) : null}
-                {(firstPr || canJump) ? (
+                {(item.issueUrl || firstPr || canJump) ? (
                   <Row gap="xs" wrap>
+                    {item.issueUrl ? (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        icon="link"
+                        onPress={() => openExternalSafe(item.issueUrl!)}
+                      >
+                        {item.issueKey ?? 'Ticket'}
+                      </Button>
+                    ) : null}
                     {firstPr ? (
                       <Button
                         size="xs"
@@ -310,8 +320,18 @@ function FleetTab({ snap }: { snap: HudSnapshot }) {
                 {agent.stageComment ?? agent.lastMessage}
               </Text>
             ) : null}
-            {(agent.prUrl || canJump) ? (
+            {(agent.issueUrl || agent.prUrl || canJump) ? (
               <Row gap="xs" wrap>
+                {agent.issueUrl ? (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    icon="link"
+                    onPress={() => openExternalSafe(agent.issueUrl!)}
+                  >
+                    {agent.issueKey ?? 'Ticket'}
+                  </Button>
+                ) : null}
                 {agent.prUrl ? (
                   <Button
                     size="xs"
@@ -396,6 +416,23 @@ function SlotsTab({ snap }: { snap: HudSnapshot }) {
         emptyText="No slots reported."
         maxHeight="md"
       />
+      {slots.rows.some((r) => r.issueUrl) ? (
+        <Row gap="xs" wrap>
+          {slots.rows
+            .filter((r) => r.issueUrl)
+            .map((r) => (
+              <Button
+                key={r.slot}
+                size="xs"
+                variant="outline"
+                icon="link"
+                onPress={() => openExternalSafe(r.issueUrl!)}
+              >
+                {`${r.slot}: ${r.issueKey ?? 'Ticket'}`}
+              </Button>
+            ))}
+        </Row>
+      ) : null}
     </Stack>
   )
 }

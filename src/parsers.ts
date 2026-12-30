@@ -137,6 +137,53 @@ function extractPrUrl(text: string): string | null {
   return null
 }
 
+const ISSUE_URL_PATTERNS = [
+  /https:\/\/linear\.app\/[^/\s]+\/issue\/[A-Za-z][A-Za-z0-9]{1,9}-\d+(?:\/[^\s)>\]"'`]*)?/i,
+  /https:\/\/[^\s/]+\.atlassian\.net\/browse\/[A-Za-z][A-Za-z0-9]{1,9}-\d+/i,
+  /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/\d+/i,
+  /https:\/\/gitlab\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/-\/issues\/\d+/i
+]
+
+export function extractIssueUrl(text: string): string | null {
+  for (const pattern of ISSUE_URL_PATTERNS) {
+    const match = text.match(pattern)
+    if (match) return match[0]
+  }
+  return null
+}
+
+export function extractIssueKey(...texts: Array<string | null | undefined>): string | null {
+  for (const raw of texts) {
+    if (!raw) continue
+    const match = raw.match(/\b([A-Z][A-Z0-9]{1,9}-\d+)\b/i)
+    if (match) return match[1].toUpperCase()
+  }
+  for (const raw of texts) {
+    if (!raw) continue
+    const ghMatch = raw.match(/\/(?:-\/)?issues\/(\d+)\b/i)
+    if (ghMatch) return `#${ghMatch[1]}`
+  }
+  return null
+}
+
+export function resolveIssueUrl(
+  explicitUrl: string | null,
+  issueKey: string | null,
+  template: string
+): string | null {
+  if (explicitUrl && /^https?:\/\//i.test(explicitUrl)) return explicitUrl
+  const trimmed = template.trim()
+  if (
+    issueKey &&
+    !issueKey.startsWith('#') &&
+    /^https?:\/\//i.test(trimmed) &&
+    trimmed.includes('{key}')
+  ) {
+    return trimmed.replace(/\{key\}/g, encodeURIComponent(issueKey))
+  }
+  return null
+}
+
 function latestCommentText(rec: Record<string, unknown>): { text: string | null; at: number | null } {
   const direct = asString(rec.latestComment) ?? asString(rec.lastComment)
   if (direct) return { text: direct, at: null }
@@ -184,8 +231,11 @@ export function parseBotItems(raw: unknown, defaultBot = 'bot'): HudItem[] {
     collectLinkStrings(rec.prs, linkStrings)
     collectLinkStrings(rec.workers, linkStrings)
     collectLinkStrings(rec.automations, linkStrings)
+    collectLinkStrings(rec.issue, linkStrings)
+    collectLinkStrings(rec.linearIssue, linkStrings)
     if (typeof rec.pr === 'string') linkStrings.push(rec.pr)
     if (typeof rec.prUrl === 'string') linkStrings.push(rec.prUrl)
+    if (typeof rec.issueUrl === 'string') linkStrings.push(rec.issueUrl)
     if (typeof rec.note === 'string') linkStrings.push(rec.note)
 
     const comment = latestCommentText(rec)
@@ -194,9 +244,12 @@ export function parseBotItems(raw: unknown, defaultBot = 'bot'): HudItem[] {
     const prUrls = new Set<string>()
     const dispatchIds = new Set<string>()
     const automationIds = new Set<string>()
+    let explicitIssueUrl: string | null = asString(rec.issueUrl)
+    if (explicitIssueUrl && !/^https?:\/\//i.test(explicitIssueUrl)) explicitIssueUrl = null
     for (const s of linkStrings) {
       const pr = extractPrUrl(s)
       if (pr) prUrls.add(pr)
+      explicitIssueUrl ??= extractIssueUrl(s)
       for (const match of s.matchAll(/dispatch:([A-Za-z0-9._-]+)/gi)) {
         dispatchIds.add(match[1])
       }
@@ -204,6 +257,8 @@ export function parseBotItems(raw: unknown, defaultBot = 'bot'): HudItem[] {
         automationIds.add(match[1])
       }
     }
+
+    const issueKey = extractIssueKey(title, explicitIssueUrl, ...linkStrings)
 
     const updatedAt =
       parseTimestamp(rec.updatedAt ?? rec.lastActivityAt ?? rec.changedAt ?? rec.modifiedAt) ??
@@ -219,6 +274,8 @@ export function parseBotItems(raw: unknown, defaultBot = 'bot'): HudItem[] {
       latestComment: comment.text,
       doneMeans: asString(rec.doneMeans) ?? asString(rec.done_means),
       prUrls: [...prUrls],
+      issueKey,
+      issueUrl: explicitIssueUrl,
       dispatchIds: [...dispatchIds],
       automationIds: [...automationIds],
       workspaceId: asString(rec.workspaceId) ?? asString(rec.worktreeId),
@@ -287,20 +344,25 @@ export function parseAgentList(raw: unknown): HudWorkspaceAgent[] {
     const id = sessionId ?? terminalId ?? asString(rec.paneKey) ?? asString(rec.id)
     if (!id) continue
     const updatedAt = parseTimestamp(rec.updatedAt ?? rec.stateStartedAt ?? rec.lastActivityAt) ?? Date.now()
+    const workspaceName = asString(rec.workspace) ?? asString(rec.workspaceName)
+    const branch = asString(rec.branch)
+    const title = asString(rec.title) ?? asString(asRecord(rec.task)?.title)
     result.push({
       id,
       workspaceId,
-      workspaceName: asString(rec.workspace) ?? asString(rec.workspaceName),
-      branch: asString(rec.branch),
+      workspaceName,
+      branch,
       terminalId,
       sessionId,
       agent: asString(rec.agent) ?? asString(rec.provider),
-      title: asString(rec.title) ?? asString(asRecord(rec.task)?.title),
+      title,
       state: normalizeAgentState(rec.state ?? rec.mainAgentState),
       stateStartedAt: updatedAt,
       stageComment: null,
       lastMessage: asString(rec.lastAssistantMessage) ?? asString(rec.lastSaid),
       prUrl: null,
+      issueKey: extractIssueKey(title, branch, workspaceName),
+      issueUrl: null,
       totalTokens: asNumber(rec.totalTokens),
       stalled: false,
       stallMinutes: 0
@@ -344,7 +406,9 @@ function parseSlotRowsFromJson(raw: unknown): HudSlot[] | null {
     const holder = asString(rec.holder) ?? asString(rec.owner) ?? asString(rec.lease)
     const task = asString(rec.issue) ?? asString(rec.task) ?? asString(rec.branch)
     const flags = classifySlotStatus(status, holder)
-    rows.push({ slot, status, holder, task, ...flags })
+    const issueUrl = task ? extractIssueUrl(task) : null
+    const issueKey = extractIssueKey(task, holder, issueUrl)
+    rows.push({ slot, status, holder, task, issueKey, issueUrl, ...flags })
   }
   return rows
 }
@@ -390,7 +454,9 @@ export function parseSlotOutput(stdout: string, maxSlots: number, configured = t
       const holder = cols[2] && cols[2] !== '-' ? cols[2] : null
       const task = cols.slice(3).filter((c) => c !== '-').join(' · ') || null
       const flags = classifySlotStatus(status, holder)
-      rows.push({ slot, status, holder, task, ...flags })
+      const issueUrl = task ? extractIssueUrl(task) : null
+      const issueKey = extractIssueKey(task, holder, issueUrl)
+      rows.push({ slot, status, holder, task, issueKey, issueUrl, ...flags })
     }
   }
 

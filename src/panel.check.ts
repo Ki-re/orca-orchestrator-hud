@@ -20,7 +20,7 @@ const emptySnapshot: HudSnapshot = {
   slots: { configured: false, running: 0, held: 0, free: 0, maxSlots: 0, rows: [], error: null },
   automations: [],
   warnings: [],
-  settings: { botFilter: '', stallThresholdMinutes: 25, maxSlots: 0 }
+  settings: { botFilter: '', stallThresholdMinutes: 25, maxSlots: 0, issueUrlTemplate: '' }
 }
 
 const busySnapshot: HudSnapshot = {
@@ -45,6 +45,8 @@ const busySnapshot: HudSnapshot = {
       latestComment: null,
       doneMeans: 'Merged',
       prUrls: [],
+      issueKey: 'APP-12',
+      issueUrl: 'https://linear.app/acme/issue/APP-12',
       dispatchIds: ['d-1'],
       automationIds: [],
       workspaceId: 'ws-1',
@@ -63,6 +65,8 @@ const busySnapshot: HudSnapshot = {
       latestComment: null,
       doneMeans: null,
       prUrls: [],
+      issueKey: 'APP-14',
+      issueUrl: 'https://linear.app/acme/issue/APP-14',
       dispatchIds: [],
       automationIds: [],
       workspaceId: null,
@@ -81,6 +85,8 @@ const busySnapshot: HudSnapshot = {
       latestComment: null,
       doneMeans: null,
       prUrls: ['https://github.com/acme/api/pull/45'],
+      issueKey: 'APP-15',
+      issueUrl: null,
       dispatchIds: [],
       automationIds: ['auto-1'],
       workspaceId: null,
@@ -106,6 +112,8 @@ const busySnapshot: HudSnapshot = {
       stageComment: 'Running unit tests',
       lastMessage: 'Checking cache hit path',
       prUrl: null,
+      issueKey: 'APP-12',
+      issueUrl: 'https://linear.app/acme/issue/APP-12',
       totalTokens: 18_500,
       stalled: false,
       stallMinutes: 0
@@ -118,8 +126,8 @@ const busySnapshot: HudSnapshot = {
     free: 3,
     maxSlots: 6,
     rows: [
-      { slot: 's1', status: 'running', holder: 'alice', task: 'APP-12', running: true, held: true, reserved: false },
-      { slot: 's2', status: 'running', holder: 'base', task: 'shared', running: true, held: true, reserved: true }
+      { slot: 's1', status: 'running', holder: 'alice', task: 'APP-12', issueKey: 'APP-12', issueUrl: 'https://linear.app/acme/issue/APP-12', running: true, held: true, reserved: false },
+      { slot: 's2', status: 'running', holder: 'base', task: 'shared', issueKey: null, issueUrl: null, running: true, held: true, reserved: true }
     ],
     error: null
   },
@@ -136,7 +144,7 @@ const busySnapshot: HudSnapshot = {
     }
   ],
   warnings: [],
-  settings: { botFilter: 'Coordinator', stallThresholdMinutes: 25, maxSlots: 6 }
+  settings: { botFilter: 'Coordinator', stallThresholdMinutes: 25, maxSlots: 6, issueUrlTemplate: 'https://linear.app/acme/issue/{key}' }
 }
 
 const stalledSnapshot: HudSnapshot = {

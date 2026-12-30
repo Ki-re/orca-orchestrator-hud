@@ -26,6 +26,8 @@ const sampleSnapshot: HudSnapshot = {
       latestComment: null,
       doneMeans: 'Merged and verified',
       prUrls: ['https://github.com/acme/api/pull/88'],
+      issueKey: 'APP-101',
+      issueUrl: 'https://linear.app/acme/issue/APP-101',
       dispatchIds: ['d-1'],
       automationIds: [],
       workspaceId: 'ws-1',
@@ -44,6 +46,8 @@ const sampleSnapshot: HudSnapshot = {
       latestComment: null,
       doneMeans: null,
       prUrls: [],
+      issueKey: 'APP-102',
+      issueUrl: 'https://linear.app/acme/issue/APP-102',
       dispatchIds: [],
       automationIds: [],
       workspaceId: null,
@@ -62,6 +66,8 @@ const sampleSnapshot: HudSnapshot = {
       latestComment: null,
       doneMeans: null,
       prUrls: ['https://github.com/acme/api/pull/91'],
+      issueKey: 'APP-103',
+      issueUrl: null,
       dispatchIds: [],
       automationIds: ['auto-1'],
       workspaceId: null,
@@ -87,6 +93,8 @@ const sampleSnapshot: HudSnapshot = {
       stageComment: 'Running tests',
       lastMessage: 'Checking edge cases',
       prUrl: null,
+      issueKey: 'APP-104',
+      issueUrl: 'https://linear.app/acme/issue/APP-104',
       totalTokens: 12_400,
       stalled: false,
       stallMinutes: 0
@@ -99,8 +107,8 @@ const sampleSnapshot: HudSnapshot = {
     free: 3,
     maxSlots: 6,
     rows: [
-      { slot: 's1', status: 'running', holder: 'alice', task: 'APP-101', running: true, held: true, reserved: false },
-      { slot: 's2', status: 'running', holder: 'base', task: 'shared', running: true, held: true, reserved: true }
+      { slot: 's1', status: 'running', holder: 'alice', task: 'APP-101', issueKey: 'APP-101', issueUrl: 'https://linear.app/acme/issue/APP-101', running: true, held: true, reserved: false },
+      { slot: 's2', status: 'running', holder: 'base', task: 'shared', issueKey: null, issueUrl: null, running: true, held: true, reserved: true }
     ],
     error: null
   },
@@ -117,7 +125,7 @@ const sampleSnapshot: HudSnapshot = {
     }
   ],
   warnings: [],
-  settings: { botFilter: 'Coordinator', stallThresholdMinutes: 25, maxSlots: 6 }
+  settings: { botFilter: 'Coordinator', stallThresholdMinutes: 25, maxSlots: 6, issueUrlTemplate: 'https://linear.app/acme/issue/{key}' }
 }
 
 let view: TestPanel | undefined
@@ -165,17 +173,25 @@ test('renders stalled callout, filters items, switches tabs, and triggers jump/P
   assert.equal(view.find({ text: 'APP-103 Refactor cache keys' }), null)
 
   await view.type({ label: 'Filter items' }, '', { replace: true })
-  await view.press({ text: 'PR' })
+  await view.press({ text: 'APP-101' })
   assert.equal(host.callsOf('shell.openExternal').length, 1)
+  assert.deepEqual(host.callsOf('shell.openExternal')[0], { url: 'https://linear.app/acme/issue/APP-101' })
+
+  await view.press({ text: 'PR' })
+  assert.equal(host.callsOf('shell.openExternal').length, 2)
 
   await view.press({ text: 'Jump' })
   assert.equal(focused.length, 1)
 
   await view.select({ label: 'HUD sections' }, 'fleet')
   assert.ok(view.find({ text: 'APP-104 lead' }))
+  await view.press({ text: 'APP-104' })
+  assert.equal(host.callsOf('shell.openExternal').length, 3)
 
   await view.select({ label: 'HUD sections' }, 'slots')
   assert.ok(view.find({ text: /3\/6 running/ }))
+  await view.press({ text: 's1: APP-101' })
+  assert.equal(host.callsOf('shell.openExternal').length, 4)
 
   await view.select({ label: 'HUD sections' }, 'automations')
   assert.deepEqual(view.rowsOf({ label: 'Automations' }), ['auto-1'])

@@ -1,12 +1,15 @@
 import { assert, test } from 'orca/testing'
 import {
+  extractIssueKey,
+  extractIssueUrl,
   normalizeAgentState,
   normalizeItemStatus,
   parseAgentList,
   parseBotItems,
   parseBotList,
   parseSlotOutput,
-  parseWorktreePs
+  parseWorktreePs,
+  resolveIssueUrl
 } from './parsers'
 
 test('parses bot lists from Orca envelopes', () => {
@@ -43,6 +46,7 @@ test('parses bot items with PR, dispatch, automation links, and comments', () =>
             note: 'Waiting on review; automation:auto-7 wakes me',
             links: [
               'https://github.com/acme/api/pull/101',
+              'https://linear.app/acme/issue/APP-42/add-rate-limiter',
               'pr:acme/web#55',
               'dispatch:ctx_abc123'
             ],
@@ -62,6 +66,8 @@ test('parses bot items with PR, dispatch, automation links, and comments', () =>
     'https://github.com/acme/api/pull/101',
     'https://github.com/acme/web/pull/55'
   ])
+  assert.equal(items[0].issueKey, 'APP-42')
+  assert.equal(items[0].issueUrl, 'https://linear.app/acme/issue/APP-42/add-rate-limiter')
   assert.deepEqual(items[0].dispatchIds, ['ctx_abc123'])
   assert.deepEqual(items[0].automationIds, ['auto-7'])
   assert.equal(items[0].latestComment, 'PR opened and CI running')
@@ -122,6 +128,7 @@ test('parses slot output from both JSON and table formats', () => {
   assert.equal(fromTable.running, 2)
   assert.equal(fromTable.held, 2)
   assert.equal(fromTable.free, 3)
+  assert.equal(fromTable.rows[0].issueKey, 'APP-10')
   assert.equal(fromTable.rows[1].reserved, true)
 
   const fromJson = parseSlotOutput(
@@ -137,4 +144,39 @@ test('parses slot output from both JSON and table formats', () => {
   assert.equal(fromJson.held, 1)
   assert.equal(fromJson.free, 3)
   assert.equal(fromJson.rows[0].task, 'main')
+})
+
+test('extracts issue URLs, keys, and expands URL templates safely', () => {
+  assert.equal(
+    extractIssueUrl('Tracked at https://linear.app/acme/issue/ENG-9/fix-login now'),
+    'https://linear.app/acme/issue/ENG-9/fix-login'
+  )
+  assert.equal(
+    extractIssueUrl('See https://acme.atlassian.net/browse/PROJ-123'),
+    'https://acme.atlassian.net/browse/PROJ-123'
+  )
+  assert.equal(
+    extractIssueUrl('Issue https://github.com/acme/api/issues/77'),
+    'https://github.com/acme/api/issues/77'
+  )
+  assert.equal(
+    extractIssueUrl('Issue https://gitlab.com/acme/api/-/issues/88'),
+    'https://gitlab.com/acme/api/-/issues/88'
+  )
+  assert.equal(extractIssueKey('dev/app-42-fix', 'slot-1'), 'APP-42')
+  assert.equal(extractIssueKey('https://github.com/acme/api/issues/77'), '#77')
+  assert.equal(
+    resolveIssueUrl(
+      'https://linear.app/acme/issue/APP-42/explicit',
+      'APP-42',
+      'https://linear.app/other/issue/{key}'
+    ),
+    'https://linear.app/acme/issue/APP-42/explicit'
+  )
+  assert.equal(
+    resolveIssueUrl(null, 'APP-42', 'https://linear.app/acme/issue/{key}'),
+    'https://linear.app/acme/issue/APP-42'
+  )
+  assert.equal(resolveIssueUrl(null, 'APP-42', 'javascript:alert({key})'), null)
+  assert.equal(resolveIssueUrl(null, '#77', 'https://linear.app/acme/issue/{key}'), null)
 })

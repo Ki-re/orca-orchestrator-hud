@@ -10,6 +10,8 @@ export type HudItem = {
   latestComment: string | null
   doneMeans: string | null
   prUrls: string[]
+  issueKey: string | null
+  issueUrl: string | null
   dispatchIds: string[]
   automationIds: string[]
   workspaceId: string | null
@@ -34,6 +36,8 @@ export type HudWorkspaceAgent = {
   stageComment: string | null
   lastMessage: string | null
   prUrl: string | null
+  issueKey: string | null
+  issueUrl: string | null
   totalTokens: number | null
   stalled: boolean
   stallMinutes: number
@@ -44,6 +48,8 @@ export type HudSlot = {
   status: string
   holder: string | null
   task: string | null
+  issueKey: string | null
+  issueUrl: string | null
   running: boolean
   held: boolean
   reserved: boolean
@@ -90,6 +96,7 @@ export type HudSettings = {
   slotCommand: string
   slotWorkingDir: string
   maxSlots: number
+  issueUrlTemplate: string
 }
 
 export type HudSnapshot = {
@@ -100,7 +107,7 @@ export type HudSnapshot = {
   slots: HudSlotPool
   automations: HudAutomation[]
   warnings: string[]
-  settings: Pick<HudSettings, 'botFilter' | 'stallThresholdMinutes' | 'maxSlots'>
+  settings: Pick<HudSettings, 'botFilter' | 'stallThresholdMinutes' | 'maxSlots' | 'issueUrlTemplate'>
 }
 
 declare module 'orca' {

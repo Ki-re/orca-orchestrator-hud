@@ -7,11 +7,13 @@ import {
   type CommandRunner
 } from './cli'
 import {
+  extractIssueKey,
   parseAgentList,
   parseBotItems,
   parseBotList,
   parseSlotOutput,
   parseWorktreePs,
+  resolveIssueUrl,
   type WorktreeHint
 } from './parsers'
 import type {
@@ -35,7 +37,8 @@ const DEFAULT_SETTINGS: HudSettings = {
   notifyOnNeedsYou: true,
   slotCommand: '',
   slotWorkingDir: '',
-  maxSlots: 0
+  maxSlots: 0,
+  issueUrlTemplate: ''
 }
 
 export type WorkerDeps = {
@@ -59,7 +62,8 @@ function parseSettings(raw: Record<string, JsonValue>): HudSettings {
     notifyOnNeedsYou: typeof raw.notifyOnNeedsYou === 'boolean' ? raw.notifyOnNeedsYou : DEFAULT_SETTINGS.notifyOnNeedsYou,
     slotCommand: typeof raw.slotCommand === 'string' ? raw.slotCommand.trim() : DEFAULT_SETTINGS.slotCommand,
     slotWorkingDir: typeof raw.slotWorkingDir === 'string' ? raw.slotWorkingDir.trim() : DEFAULT_SETTINGS.slotWorkingDir,
-    maxSlots: clampInt(raw.maxSlots, DEFAULT_SETTINGS.maxSlots, 0, 64)
+    maxSlots: clampInt(raw.maxSlots, DEFAULT_SETTINGS.maxSlots, 0, 64),
+    issueUrlTemplate: typeof raw.issueUrlTemplate === 'string' ? raw.issueUrlTemplate.trim() : DEFAULT_SETTINGS.issueUrlTemplate
   }
 }
 
@@ -88,7 +92,8 @@ function emptySnapshot(now: number, settings: HudSettings): HudSnapshot {
     settings: {
       botFilter: settings.botFilter,
       stallThresholdMinutes: settings.stallThresholdMinutes,
-      maxSlots: settings.maxSlots
+      maxSlots: settings.maxSlots,
+      issueUrlTemplate: settings.issueUrlTemplate
     }
   }
 }
@@ -106,7 +111,8 @@ function mergeHints(
   agents: HudWorkspaceAgent[],
   hints: WorktreeHint[],
   sessionTokensByWorkspace: Map<string, number>,
-  sessionTokensById: Map<string, number>
+  sessionTokensById: Map<string, number>,
+  issueUrlTemplate: string
 ): { items: HudItem[]; agents: HudWorkspaceAgent[] } {
   const hintByWorkspaceId = new Map<string, WorktreeHint>()
   const hintByBranch = new Map<string, WorktreeHint>()
@@ -126,13 +132,19 @@ function mergeHints(
       (agent.sessionId ? sessionTokensById.get(agent.sessionId) : undefined) ??
       (agent.workspaceId ? sessionTokensByWorkspace.get(agent.workspaceId) : undefined) ??
       agent.totalTokens
+    const workspaceName = agent.workspaceName ?? hint?.name ?? null
+    const branch = agent.branch ?? hint?.branch ?? null
+    const explicitIssueUrl = agent.issueUrl ?? hint?.issueUrl ?? null
+    const issueKey = agent.issueKey ?? extractIssueKey(agent.title, branch, workspaceName, explicitIssueUrl)
     return {
       ...agent,
-      workspaceName: agent.workspaceName ?? hint?.name ?? null,
-      branch: agent.branch ?? hint?.branch ?? null,
+      workspaceName,
+      branch,
       stageComment: hint?.comment ?? agent.stageComment,
       lastMessage: agent.lastMessage ?? hint?.lastSaid ?? null,
       prUrl: agent.prUrl ?? hint?.prUrl ?? null,
+      issueKey,
+      issueUrl: resolveIssueUrl(explicitIssueUrl, issueKey, issueUrlTemplate),
       totalTokens: tokens ?? null
     }
   })
@@ -140,6 +152,7 @@ function mergeHints(
   const enrichedItems = items.map((item) => {
     let workspaceId = item.workspaceId
     let terminalId = item.terminalId
+    let explicitIssueUrl = item.issueUrl
     const prUrls = new Set(item.prUrls)
 
     for (const disp of item.dispatchIds) {
@@ -147,19 +160,27 @@ function mergeHints(
       if (!hint) continue
       workspaceId ??= hint.workspaceId
       if (hint.prUrl) prUrls.add(hint.prUrl)
+      explicitIssueUrl ??= hint.issueUrl
     }
 
-    if (!workspaceId) {
-      const issueKeys = item.title.match(/\b[A-Z]{2,10}-\d+\b/g) ?? []
-      if (issueKeys.length > 0) {
-        const matchedHint = hints.find((h) => {
-          const hay = `${h.name ?? ''} ${h.branch ?? ''} ${h.comment ?? ''} ${h.issueUrl ?? ''}`.toLowerCase()
-          return issueKeys.some((k) => hay.includes(k.toLowerCase()))
-        })
-        if (matchedHint) {
-          workspaceId = matchedHint.workspaceId
-          if (matchedHint.prUrl) prUrls.add(matchedHint.prUrl)
-        }
+    if (workspaceId) {
+      const directHint = hintByWorkspaceId.get(workspaceId)
+      if (directHint) {
+        if (directHint.prUrl) prUrls.add(directHint.prUrl)
+        explicitIssueUrl ??= directHint.issueUrl
+      }
+    }
+
+    const initialKey = item.issueKey ?? extractIssueKey(item.title, explicitIssueUrl)
+    if (!workspaceId && initialKey && !initialKey.startsWith('#')) {
+      const matchedHint = hints.find((h) => {
+        const hay = `${h.name ?? ''} ${h.branch ?? ''} ${h.comment ?? ''} ${h.issueUrl ?? ''}`.toLowerCase()
+        return hay.includes(initialKey.toLowerCase())
+      })
+      if (matchedHint) {
+        workspaceId = matchedHint.workspaceId
+        if (matchedHint.prUrl) prUrls.add(matchedHint.prUrl)
+        explicitIssueUrl ??= matchedHint.issueUrl
       }
     }
 
@@ -168,11 +189,14 @@ function mergeHints(
       if (liveAgent?.terminalId) terminalId = liveAgent.terminalId
     }
 
+    const issueKey = item.issueKey ?? extractIssueKey(item.title, explicitIssueUrl)
     return {
       ...item,
       workspaceId,
       terminalId,
-      prUrls: [...prUrls]
+      prUrls: [...prUrls],
+      issueKey,
+      issueUrl: resolveIssueUrl(explicitIssueUrl, issueKey, issueUrlTemplate)
     }
   })
 
@@ -324,7 +348,8 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
       settings: {
         botFilter: settings.botFilter,
         stallThresholdMinutes: settings.stallThresholdMinutes,
-        maxSlots: settings.maxSlots
+        maxSlots: settings.maxSlots,
+        issueUrlTemplate: settings.issueUrlTemplate
       }
     }
     publish(next)
@@ -409,6 +434,8 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
               stageComment: null,
               lastMessage: null,
               prUrl: null,
+              issueKey: extractIssueKey(a.title ?? a.task?.title, wsMeta?.branch, wsMeta?.name),
+              issueUrl: null,
               totalTokens: null,
               stalled: false,
               stallMinutes: 0
@@ -547,14 +574,24 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
       combinedAgents,
       cliData.hints,
       hostData.tokensByWorkspace,
-      hostData.tokensBySession
+      hostData.tokensBySession,
+      settings.issueUrlTemplate
     )
+
+    const enrichedSlots: HudSlotPool = {
+      ...cliData.slots,
+      rows: cliData.slots.rows.map((row) => ({
+        ...row,
+        issueUrl: resolveIssueUrl(row.issueUrl, row.issueKey, settings.issueUrlTemplate)
+      }))
+    }
 
     // Surface workspaces marked working/permission even when agents.list omitted them.
     for (const ws of hostData.workspaces) {
       if (!ws.status || ws.status.state === 'inactive') continue
       if (hintMerged.agents.some((a) => a.workspaceId === ws.id)) continue
       if (ws.status.state === 'working' || ws.status.state === 'permission') {
+        const wsIssueKey = extractIssueKey(ws.name, ws.branch)
         hintMerged.agents.push({
           id: `ws:${ws.id}`,
           workspaceId: ws.id,
@@ -569,6 +606,8 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
           stageComment: null,
           lastMessage: null,
           prUrl: null,
+          issueKey: wsIssueKey,
+          issueUrl: resolveIssueUrl(null, wsIssueKey, settings.issueUrlTemplate),
           totalTokens: hostData.tokensByWorkspace.get(ws.id) ?? null,
           stalled: false,
           stallMinutes: 0
@@ -591,16 +630,17 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
 
     const next: HudSnapshot = {
       updatedAt: now(),
-      summary: buildSummary(sortedItems, sortedAgents, cliData.slots),
+      summary: buildSummary(sortedItems, sortedAgents, enrichedSlots),
       items: sortedItems,
       agents: sortedAgents,
-      slots: cliData.slots,
+      slots: enrichedSlots,
       automations: hostData.automations,
       warnings,
       settings: {
         botFilter: settings.botFilter,
         stallThresholdMinutes: settings.stallThresholdMinutes,
-        maxSlots: settings.maxSlots
+        maxSlots: settings.maxSlots,
+        issueUrlTemplate: settings.issueUrlTemplate
       }
     }
 
@@ -693,16 +733,23 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
         )
         const nextAgents = [...agents]
         if (idx >= 0) {
+          const prev = nextAgents[idx]
+          const nextTitle = payload.title ?? prev.title
+          const issueKey = prev.issueKey ?? extractIssueKey(nextTitle, prev.branch, prev.workspaceName)
           nextAgents[idx] = {
-            ...nextAgents[idx],
-            workspaceId: nextAgents[idx].workspaceId ?? wsId,
-            terminalId: payload.terminalId ?? nextAgents[idx].terminalId,
-            sessionId: payload.sessionId ?? nextAgents[idx].sessionId,
-            title: payload.title ?? nextAgents[idx].title,
+            ...prev,
+            workspaceId: prev.workspaceId ?? wsId,
+            terminalId: payload.terminalId ?? prev.terminalId,
+            sessionId: payload.sessionId ?? prev.sessionId,
+            title: nextTitle,
             state: payload.state,
-            stateStartedAt: payload.mainAgent?.stateStartedAt ?? payload.receivedAt
+            stateStartedAt: payload.mainAgent?.stateStartedAt ?? payload.receivedAt,
+            issueKey,
+            issueUrl: resolveIssueUrl(prev.issueUrl, issueKey, settings.issueUrlTemplate)
           }
         } else {
+          const title = payload.title ?? 'Agent'
+          const issueKey = extractIssueKey(title)
           nextAgents.push({
             id: targetId,
             workspaceId: wsId,
@@ -711,12 +758,14 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
             terminalId: payload.terminalId ?? null,
             sessionId: payload.sessionId ?? null,
             agent: null,
-            title: payload.title ?? 'Agent',
+            title,
             state: payload.state,
             stateStartedAt: payload.mainAgent?.stateStartedAt ?? payload.receivedAt,
             stageComment: null,
             lastMessage: null,
             prUrl: null,
+            issueKey,
+            issueUrl: resolveIssueUrl(null, issueKey, settings.issueUrlTemplate),
             totalTokens: null,
             stalled: false,
             stallMinutes: 0

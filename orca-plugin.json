@@ -6,10 +6,10 @@
   "description": "Live status bar pill, bot-item control room, fleet activity monitor, stall detector, and optional slot-pool watcher for Orca bots and coding agents.",
   "author": {
     "name": "Erik Batiste",
-    "url": "https://github.com/erikbatiste"
+    "url": "https://github.com/Ki-re"
   },
-  "repository": "https://github.com/erikbatiste/orca-orchestrator-hud",
-  "homepage": "https://github.com/erikbatiste/orca-orchestrator-hud",
+  "repository": "https://github.com/Ki-re/orca-orchestrator-hud",
+  "homepage": "https://github.com/Ki-re/orca-orchestrator-hud",
   "license": "MIT",
   "icon": "assets/icon.png",
   "engines": {
@@ -163,6 +163,14 @@
         "default": 0,
         "minimum": 0,
         "maximum": 64
+      },
+      {
+        "key": "issueUrlTemplate",
+        "title": "Issue URL template",
+        "description": "Optional URL template (using {key}) to link detected issue keys like APP-42 to Linear, Jira, or another tracker.",
+        "type": "string",
+        "default": "",
+        "placeholder": "https://linear.app/workspace/issue/{key}"
       }
     ]
   }
