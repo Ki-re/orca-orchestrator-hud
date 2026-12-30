@@ -400,7 +400,7 @@ function parseSlotRowsFromJson(raw: unknown): HudSlot[] | null {
   for (const entry of list) {
     const rec = asRecord(entry)
     if (!rec) continue
-    const slot = asString(rec.slot) ?? asString(rec.name) ?? asString(rec.id)
+    const slot = asString(rec.slot) ?? asString(rec.name) ?? asString(rec.project) ?? asString(rec.id)
     if (!slot) continue
     const status = asString(rec.status) ?? asString(rec.state) ?? 'unknown'
     const holder = asString(rec.holder) ?? asString(rec.owner) ?? asString(rec.lease)

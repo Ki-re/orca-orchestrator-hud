@@ -132,18 +132,17 @@ test('parses slot output from both JSON and table formats', () => {
   assert.equal(fromTable.rows[1].reserved, true)
 
   const fromJson = parseSlotOutput(
-    JSON.stringify({
-      slots: [
-        { slot: 's1', state: 'up', owner: 'ci', branch: 'main' },
-        { slot: 's2', state: 'down', owner: '', branch: '' }
-      ]
-    }),
+    JSON.stringify([
+      { slot: 's1', state: 'up', owner: 'ci', branch: 'main' },
+      { project: 'dev-stack-2', state: 'down', owner: '', branch: '', ram_mb: 0 }
+    ]),
     4
   )
   assert.equal(fromJson.running, 1)
   assert.equal(fromJson.held, 1)
   assert.equal(fromJson.free, 3)
   assert.equal(fromJson.rows[0].task, 'main')
+  assert.equal(fromJson.rows[1].slot, 'dev-stack-2')
 })
 
 test('extracts issue URLs, keys, and expands URL templates safely', () => {
