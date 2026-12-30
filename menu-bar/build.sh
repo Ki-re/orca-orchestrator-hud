@@ -52,8 +52,8 @@ import CoreGraphics
 import Foundation
 
 let args = CommandLine.arguments
-guard args.count == 2 else {
-  fputs("Usage: make-icns <out.icns>\n", stderr)
+guard args.count >= 2 else {
+  fputs("Usage: make-icns <out.icns> [--png <out.png>]\n", stderr)
   exit(1)
 }
 let specs: [(Int, String)] = [
@@ -240,9 +240,14 @@ icns.append(contentsOf: "icns".utf8)
 appendUInt32BE(UInt32(8 + body.count), to: &icns)
 icns.append(body)
 try icns.write(to: URL(fileURLWithPath: args[1]), options: .atomic)
+
+if let pngFlag = args.firstIndex(of: "--png"), pngFlag + 1 < args.count {
+  let iconPng = renderIcon(size: 256)
+  try iconPng.write(to: URL(fileURLWithPath: args[pngFlag + 1]), options: .atomic)
+}
 EOF
 swiftc -module-cache-path "$MODULE_CACHE" -o "$MAKE_ICNS_BIN" "$TMP_DIR/make-icns.swift"
-"$MAKE_ICNS_BIN" "$APP/Contents/Resources/AppIcon.icns"
+"$MAKE_ICNS_BIN" "$APP/Contents/Resources/AppIcon.icns" --png "$ROOT/../assets/icon.png"
 
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"

@@ -185,9 +185,9 @@ test('renders attention-first tasks, filters with recovery, cross-tab stall bann
   })
   view = await mount(panel, { host })
 
-  // Live verdict answers the screen directly without duplicating a stall callout on Tasks.
+  // Top attention banner and live verdict are both rendered cleanly.
   assert.ok(view.find({ text: '1 stalled (35m) · 1 waiting on you' }))
-  assert.equal(view.find({ label: '1 stalled' }), null)
+  assert.ok(view.find({ text: 'Review' }))
   assert.ok(view.find({ text: 'Needs attention (2)' }))
   assert.ok(view.find({ text: 'APP-101 Fix retry backoff' }))
   // Waiting group starts collapsed while Needs attention items are present.
@@ -195,17 +195,19 @@ test('renders attention-first tasks, filters with recovery, cross-tab stall bann
 
   await view.type({ label: 'Filter tasks' }, 'schema')
   assert.ok(view.find({ text: 'APP-102 Approve API schema' }))
-  assert.equal(view.find({ text: 'APP-101 Fix retry backoff' }), null)
+  // APP-101 task row is filtered out (only the global AttentionBanner subtitle remains).
+  assert.equal(view.find({ text: 'No active agent seen for 35m' }), null)
 
   await view.type({ label: 'Filter tasks' }, 'no-such-task', { replace: true })
   assert.ok(view.find({ label: 'No matching tasks' }))
   await view.press({ text: 'Clear filters' })
   assert.ok(view.find({ text: 'APP-101 Fix retry backoff' }))
 
-  await view.select({ label: 'Status' }, 'attention')
+  await view.press({ type: 'Button', text: 'Input' })
   assert.ok(view.find({ text: 'APP-102 Approve API schema' }))
   assert.equal(view.find({ text: 'APP-103 Refactor cache keys' }), null)
-  await view.select({ label: 'Status' }, 'all')
+  // Clicking the active chip resets back to All.
+  await view.press({ type: 'Button', text: 'Input' })
 
   await view.press({ text: 'APP-101' })
   assert.equal(host.callsOf('shell.openExternal').length, 1)
@@ -217,21 +219,25 @@ test('renders attention-first tasks, filters with recovery, cross-tab stall bann
   await view.press({ text: 'Jump' })
   assert.equal(focused.length, 1)
 
-  // Moving off Tasks surfaces the compact stall callout.
+  // Moving to Agents displays filter chips and agent cards.
   await view.select({ label: 'HUD sections' }, 'fleet')
-  assert.ok(view.find({ label: '1 stalled' }))
   assert.ok(view.find({ text: 'APP-104 lead' }))
+  await view.press({ type: 'Button', text: 'Working' })
+  assert.ok(view.find({ text: 'APP-104 lead' }))
+  await view.press({ type: 'Button', text: 'Working' })
   await view.press({ text: 'APP-104' })
   assert.equal(host.callsOf('shell.openExternal').length, 3)
 
   await view.select({ label: 'HUD sections' }, 'slots')
   assert.ok(view.find({ text: '3 of 6 running' }))
-  await view.press({ text: '1: APP-101' })
+  assert.ok(view.find({ text: 'Slot 1 · running' }))
+  await view.press({ type: 'Button', text: 'APP-101' })
   assert.equal(host.callsOf('shell.openExternal').length, 4)
 
   await view.select({ label: 'HUD sections' }, 'automations')
   assert.ok(view.find({ text: '1 enabled · 0 paused' }))
-  assert.deepEqual(view.rowsOf({ label: 'Schedules' }), ['auto-1'])
+  assert.ok(view.find({ text: 'Weekday EOD digest' }))
+  assert.ok(view.find({ text: '0 18 * * 1-5' }))
 
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
@@ -349,11 +355,12 @@ test('separates queued and scheduled work, answers questions, and lists PR watch
 
   await view.select({ label: 'HUD sections' }, 'watchers')
   assert.ok(view.find({ text: '1 enabled · 0 paused' }))
-  assert.deepEqual(view.rowsOf({ label: 'PR watchers' }), ['watch-1'])
-  assert.deepEqual(view.columnsOf({ label: 'PR watchers' }), ['name', 'agent', 'state', 'trigger', 'last'])
+  assert.ok(view.find({ text: 'PR acme/api#88' }))
+  assert.ok(view.find({ text: 'ci finished' }))
+  assert.ok(view.find({ text: 'review' }))
   await view.select({ label: 'HUD sections' }, 'automations')
-  assert.deepEqual(view.rowsOf({ label: 'Schedules' }), ['auto-1'])
-  assert.deepEqual(view.columnsOf({ label: 'Schedules' }), ['name', 'agent', 'state', 'schedule', 'next'])
+  assert.ok(view.find({ text: 'Weekday EOD digest' }))
+  assert.ok(view.find({ text: '0 18 * * 1-5' }))
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
   assert.deepEqual(view.refusals, [])

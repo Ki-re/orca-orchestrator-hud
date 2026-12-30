@@ -5,6 +5,10 @@ import SwiftUI
 enum OrchestratorHUDEntryPoint {
   static func main() {
     let args = CommandLine.arguments
+    if let iconIndex = args.firstIndex(of: "--render-menubar-icon"), iconIndex + 1 < args.count {
+      renderMenuBarIconPreview(to: args[iconIndex + 1])
+      return
+    }
     if let previewIndex = args.firstIndex(of: "--render-preview"), previewIndex + 1 < args.count {
       let outputPath = args[previewIndex + 1]
       var tabName = "tasks"
@@ -20,6 +24,38 @@ enum OrchestratorHUDEntryPoint {
       return
     }
     OrchestratorHUDMenuBarApp.main()
+  }
+
+  private static func renderMenuBarIconPreview(to outputPath: String) {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.prohibited)
+
+    let view = HStack(spacing: 6) {
+      Image(nsImage: HudBranding.menuBarIcon)
+        .foregroundStyle(Color.white)
+      Text("2!")
+        .font(.system(size: 13, weight: .medium).monospacedDigit())
+        .foregroundStyle(Color.orange)
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 8)
+    .background(Color(red: 0.118, green: 0.118, blue: 0.130))
+    .environment(\.colorScheme, .dark)
+
+    let renderer = ImageRenderer(content: view)
+    renderer.scale = 4.0
+    guard let cgImage = renderer.cgImage,
+          let png = NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:]) else {
+      fputs("Failed to render menu bar icon preview\n", stderr)
+      Foundation.exit(1)
+    }
+    do {
+      try png.write(to: URL(fileURLWithPath: outputPath), options: .atomic)
+      Foundation.exit(0)
+    } catch {
+      fputs("Failed to write menu bar icon preview: \(error.localizedDescription)\n", stderr)
+      Foundation.exit(1)
+    }
   }
 
   private static func renderPreview(to outputPath: String, tabName: String, sourceMode: HudDataSourceMode) {
@@ -86,9 +122,12 @@ struct OrchestratorHUDMenuBarApp: App {
     MenuBarExtra {
       MenuBarContentView(model: model)
     } label: {
-      Label(model.badgeText, systemImage: "gauge")
-        .labelStyle(.titleAndIcon)
-        .foregroundStyle(model.needsAttention ? Color.orange : Color.primary)
+      HStack(spacing: 4) {
+        Image(nsImage: HudBranding.menuBarIcon)
+        Text(model.badgeText)
+          .monospacedDigit()
+      }
+      .foregroundStyle(model.needsAttention ? Color.orange : Color.primary)
     }
     .menuBarExtraStyle(.window)
   }

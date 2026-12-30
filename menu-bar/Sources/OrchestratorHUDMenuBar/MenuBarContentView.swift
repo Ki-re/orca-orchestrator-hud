@@ -54,8 +54,8 @@ struct MenuBarContentView: View {
             Task { await model.refresh() }
           }
           VorssaintHeaderIconButton(
-            symbolName: model.sourceMode == .claude ? "folder" : "arrow.up.forward.app",
-            help: model.sourceMode == .claude ? "Open ~/.claude folder" : "Open in Orca"
+            symbolName: model.effectiveSourceMode == .claude ? "folder" : "arrow.up.forward.app",
+            help: model.effectiveSourceMode == .claude ? "Open ~/.claude folder" : "Open in Orca"
           ) {
             model.openPrimaryTarget()
           }
@@ -65,20 +65,22 @@ struct MenuBarContentView: View {
       .padding(.top, 2)
 
       // 3. Compact Source Toggle (Orca / Claude / Both)
-      HStack(spacing: 3) {
-        ForEach(HudDataSourceMode.allCases) { mode in
-          SourceToggleSegment(
-            label: mode.label,
-            isSelected: model.sourceMode == mode
-          ) {
-            model.setSourceMode(mode)
+      if model.claudeEnabled {
+        HStack(spacing: 3) {
+          ForEach(HudDataSourceMode.allCases) { mode in
+            SourceToggleSegment(
+              label: mode.label,
+              isSelected: model.sourceMode == mode
+            ) {
+              model.setSourceMode(mode)
+            }
           }
         }
+        .padding(3)
+        .frame(width: 222)
+        .background(palette.card, in: Capsule())
+        .overlay(Capsule().strokeBorder(palette.cardBorder, lineWidth: 1))
       }
-      .padding(3)
-      .frame(width: 222)
-      .background(palette.card, in: Capsule())
-      .overlay(Capsule().strokeBorder(palette.cardBorder, lineWidth: 1))
 
       // 4. Icon-Only Segmented Tab Bar
       HStack(spacing: 4) {
@@ -173,9 +175,9 @@ struct MenuBarContentView: View {
       case .agents:
         AgentsCardView(model: model)
       case .watchers:
-        AutomationsCardView(automations: model.snapshot.watchers, isWatcher: true, sourceMode: model.sourceMode)
+        AutomationsCardView(automations: model.snapshot.watchers, isWatcher: true, sourceMode: model.effectiveSourceMode)
       case .schedules:
-        AutomationsCardView(automations: model.snapshot.schedules, isWatcher: false, sourceMode: model.sourceMode)
+        AutomationsCardView(automations: model.snapshot.schedules, isWatcher: false, sourceMode: model.effectiveSourceMode)
       case .slots:
         SlotsCardView(model: model)
       }
@@ -225,7 +227,7 @@ struct MenuBarContentView: View {
 
     if let error = model.errorMessage {
       return VorssaintBanner(
-        title: model.sourceMode == .orca ? "Could not reach Orca" : "Refresh error",
+        title: model.effectiveSourceMode == .orca ? "Could not reach Orca" : "Refresh error",
         subtitle: error,
         symbolName: "wifi.exclamationmark",
         buttonTitle: "Retry",

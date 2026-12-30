@@ -8,14 +8,14 @@ A native macOS menu bar companion to the Orca plugin with a compact dark/light p
 
 ## What it shows
 
-- **Live menu bar badge:** Gauge icon with the active stalled/input-request count (`2!`), working agent count (`1`), or an idle dash (`—`).
-- **Command Constellation identity:** Crisp geometric star-core emblem with orbital satellite nodes (lead node tinted by live state) and a matching macOS bundle icon.
+- **Live menu bar badge:** Custom **Command Constellation** template icon with the active stalled/input-request count (`2!`), working agent count (`1`), or an idle dash (`—`).
+- **Unified logo identity:** Crisp geometric star-core emblem with orbital satellite nodes (lead node tinted by live state), matching the macOS bundle icon (`AppIcon.icns`) and the Orca plugin icon (`assets/icon.png`).
 - **Direct Claude Code mode (no Orca required):** Switch seamlessly between **Orca**, **Claude**, and **Both** right under the logo or in **Settings**. Claude mode reads `claude agents --all --json`, live `~/.claude/sessions/*.json` PIDs + 64KB JSONL transcript tails (including `AskUserQuestion` choices and pending tool approvals), `~/.claude/tasks/*/*.json` + recent todos, optional `~/.claude/schedules/*.json`, and optional real-time `~/.claude/hud-state/*.json` hooks. Includes one-click **Copy resume** (`claude --resume <id>`), **Folder**, and copy-choice actions.
 - **Expanded Vorssaint-style popover (`460pt`):** Generous card layout with contextual top banner (**Open**, **Resume**, **Review**, or **Retry**), icon-only 5-tab segmented bar (**Tasks**, **Agents**, **PR watchers**, **Schedules**, **Slots**), and balanced single-row filter chips (`All`, `Input`, `Active`, `Waiting`, `Queued` and `All`, `Working`, `Input`, `Waiting`, `Later`).
 - **Structured question parity:** Displays Orca bot-item questions and Claude `AskUserQuestion` prompts with short summaries, collapsible **Full context**, and highlighted **Recommended** choices. Supports inline replies for pending Orca orchestration questions using `plugin:orchestrator-hud`.
 - **Non-blocking slot loading:** Reads local stack slot commands independently so slow slot commands never block tasks, agents, watchers, or schedules. Supports JSON arrays, `{ "slots": [...] }`, and whitespace-aligned tables, with an interactive numbered chip grid and base-slot reservations.
 - **Assigned agents:** Every PR watcher and schedule displays its assigned agent, triggers or cron schedule, and deadline or next run time.
-- **In-app Settings:** Switch **Data source** (`Orca`, `Claude`, `Both`), toggle auto-refresh, choose refresh intervals (`10s`, `20s`, `30s`, `60s`), switch appearance (`Dark`, `System`, `Light`), copy the optional **Claude Code hooks** snippet, view resolved paths, and toggle **Launch at login** (`SMAppService`).
+- **In-app Settings:** Toggle **Claude Code integration** off completely (hiding the switcher and stopping all `~/.claude` reads), switch **Data source** (`Orca`, `Claude`, `Both`), toggle auto-refresh, choose refresh intervals (`10s`, `20s`, `30s`, `60s`), switch appearance (`Dark`, `System`, `Light`), copy the optional **Claude Code hooks** snippet, view resolved paths, and toggle **Launch at login** (`SMAppService`).
 
 ## Install from GitHub Releases
 

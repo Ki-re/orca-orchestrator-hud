@@ -4,12 +4,14 @@ import {
   Box,
   Button,
   Callout,
+  Code,
   Collapsible,
   derived,
   EmptyState,
   Grid,
   Heading,
   IconButton,
+  Image,
   Input,
   Markdown,
   on,
@@ -18,7 +20,6 @@ import {
   read,
   RelativeTime,
   Row,
-  Select,
   Separator,
   set,
   shell,
@@ -43,6 +44,8 @@ const errorAtom = atom<string | null>(null)
 const activeTabAtom = atom('activeTab', 'items', { persist: 'plugin' })
 const searchAtom = atom('searchQuery', '', { persist: 'plugin' })
 const statusFilterAtom = atom('statusFilter', 'all', { persist: 'plugin' })
+const agentFilterAtom = atom('agentFilter', 'all', { persist: 'plugin' })
+const selectedSlotAtom = atom<string | null>(null)
 const answerDraftsAtom = atom<Record<string, string>>({})
 const answeringAtom = atom<string | null>(null)
 
@@ -213,6 +216,25 @@ function clearFilters(): void {
   set(statusFilterAtom, 'all')
 }
 
+function toggleTaskFilter(next: string): void {
+  const current = read(statusFilterAtom)
+  set(statusFilterAtom, next === 'all' || current === next ? 'all' : next)
+}
+
+function toggleAgentFilter(next: string): void {
+  const current = read(agentFilterAtom)
+  set(agentFilterAtom, next === 'all' || current === next ? 'all' : next)
+}
+
+function headerStatusBadge(snap: HudSnapshot): { label: string; tone: Tone } {
+  const { summary } = snap
+  if (summary.stalled > 0) return { label: `${summary.stalled} stalled`, tone: 'danger' }
+  if (summary.needsYou > 0) return { label: `${summary.needsYou} needs input`, tone: 'warning' }
+  if (summary.working > 0) return { label: `${summary.working} active`, tone: 'success' }
+  if (summary.queued > 0) return { label: `${summary.queued} queued`, tone: 'accent' }
+  return { label: 'Idle', tone: 'neutral' }
+}
+
 export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(
     plugin.on('hud.updated', (next) => {
@@ -228,12 +250,72 @@ export function setup(ctx: PanelContext): void {
   void loadSnapshot(false)
 }
 
+function AttentionBanner({ snap }: { snap: HudSnapshot }) {
+  const { summary } = snap
+  if (summary.stalled === 0 && summary.needsYou === 0) return null
+
+  const stalledItem = snap.items.find((item) => item.stalled)
+  const needsItem = snap.items.find((item) => needsInput(item))
+  const firstQuestion = (snap.questions ?? []).find((question) => !question.itemId)
+  const primary = stalledItem ?? needsItem
+  const isDanger = summary.stalled > 0
+  const tone: Tone = isDanger ? 'danger' : 'warning'
+
+  let title = ''
+  if (summary.stalled > 0 && summary.needsYou > 0) {
+    title = `${summary.stalled} stalled · ${summary.needsYou} waiting on you`
+  } else if (summary.stalled > 0) {
+    title = `${summary.stalled} ${summary.stalled === 1 ? 'task' : 'tasks'} stalled`
+  } else {
+    title = `${summary.needsYou} ${summary.needsYou === 1 ? 'decision' : 'decisions'} waiting`
+  }
+
+  const subtitle = primary?.title ?? firstQuestion?.subject ?? 'Input needed'
+  const singleOpenChat = summary.stalled === 0 && summary.needsYou === 1 && Boolean(needsItem?.chatId)
+  const singleJump = summary.stalled === 1 && summary.needsYou === 0 && Boolean(stalledItem?.workspaceId || stalledItem?.terminalId)
+  const ctaLabel = singleOpenChat ? 'Open chat' : singleJump ? 'Jump' : 'Review'
+
+  return (
+    <Box border={tone} background={tone} radius="lg" padding="sm">
+      <Row justify="between" align="center" gap="sm">
+        <Stack gap="none">
+          <Text size="sm" weight="semibold" tone={tone}>
+            {title}
+          </Text>
+          <Text size="xs" muted truncate>
+            {subtitle}
+          </Text>
+        </Stack>
+        <Button
+          size="xs"
+          variant="solid"
+          tone={tone}
+          icon={isDanger ? 'warning' : 'bell'}
+          onPress={() => {
+            if (singleOpenChat && needsItem?.chatId) {
+              void openChatSafe(needsItem.bot, needsItem.chatId)
+            } else if (singleJump && stalledItem) {
+              void focusTarget(stalledItem.workspaceId, stalledItem.terminalId)
+            } else {
+              set(activeTabAtom, 'items')
+              set(statusFilterAtom, 'attention')
+            }
+          }}
+        >
+          {ctaLabel}
+        </Button>
+      </Row>
+    </Box>
+  )
+}
+
 function SummaryStrip({ snap }: { snap: HudSnapshot }) {
   const { summary } = snap
   const hasSlotCap = summary.maxSlots > 0
   const slotsFull = hasSlotCap && summary.slotsRunning >= summary.maxSlots
+  const pct = hasSlotCap ? Math.min(100, Math.round((summary.slotsRunning / summary.maxSlots) * 100)) : 0
   return (
-    <Box border radius="md" paddingX="sm" paddingY="xs" background="card" gap="xs">
+    <Box border radius="lg" padding="sm" background="card" gap="xs">
       <Grid columns={4} gap="sm">
         <Stack gap="none">
           <Text size="xs" muted>
@@ -291,6 +373,7 @@ function SummaryStrip({ snap }: { snap: HudSnapshot }) {
               {`${summary.slotsRunning} of ${summary.maxSlots} running`}
             </Text>
           </Row>
+          <Progress label="Slot utilization" labelHidden value={pct} />
         </Stack>
       ) : null}
     </Box>
@@ -349,6 +432,7 @@ function ItemQuestionView({ item }: { item: HudItem }) {
                   key={option.label}
                   size="xs"
                   variant={option.recommended ? 'solid' : 'outline'}
+                  tone={option.recommended ? 'accent' : 'neutral'}
                   icon={option.recommended ? 'check' : undefined}
                   onPress={() => openChatSafe(item.bot, item.chatId!)}
                 >
@@ -413,6 +497,8 @@ function AnswerBox({ question }: { question: HudQuestion }) {
         ) : null}
         <Button
           size="xs"
+          variant="solid"
+          tone="accent"
           disabled={sending || draft.trim().length === 0}
           onPress={() => answerQuestion(question, draft)}
         >
@@ -496,7 +582,7 @@ function TaskRow({ item, questions = [] }: { item: HudItem; questions?: HudQuest
           {canOpenChat ? (
             <Button
               size="xs"
-              variant="ghost"
+              variant="outline"
               icon="terminal"
               onPress={() => openChatSafe(item.bot, item.chatId!)}
             >
@@ -527,7 +613,7 @@ function TaskRow({ item, questions = [] }: { item: HudItem; questions?: HudQuest
 
 function DividedTaskGroup({ items, questionsByItem }: { items: HudItem[]; questionsByItem?: Map<string, HudQuestion[]> }) {
   return (
-    <Box border radius="md" paddingX="sm" paddingY="xs" background="card" gap="xs">
+    <Box border radius="lg" padding="sm" background="card" gap="sm">
       {items.map((item, idx) => (
         <Stack key={`${item.bot}:${item.id}`} gap="xs">
           {idx > 0 ? <Separator /> : null}
@@ -540,7 +626,7 @@ function DividedTaskGroup({ items, questionsByItem }: { items: HudItem[]; questi
 
 function QuestionGroup({ questions }: { questions: HudQuestion[] }) {
   return (
-    <Box border radius="md" paddingX="sm" paddingY="xs" background="card" gap="xs">
+    <Box border radius="lg" padding="sm" background="card" gap="sm">
       {questions.map((question, idx) => (
         <Stack key={question.id} gap="xs">
           {idx > 0 ? <Separator /> : null}
@@ -581,36 +667,51 @@ function TasksTab({ snap }: { snap: HudSnapshot }) {
   const queued = filtered.filter((item) => !item.stalled && !needsInput(item) && item.status === 'planned')
   const closed = filtered.filter((item) => item.status === 'done' || item.status === 'canceled')
 
+  const filterChips: Array<{ value: string; label: string; tone: Tone }> = [
+    { value: 'all', label: 'All', tone: 'accent' },
+    { value: 'needs-you', label: 'Input', tone: 'warning' },
+    { value: 'in-progress', label: 'Active', tone: 'accent' },
+    { value: 'waiting', label: 'Waiting', tone: 'accent' },
+    { value: 'planned', label: 'Queued', tone: 'accent' },
+    { value: 'scheduled', label: 'Scheduled', tone: 'accent' }
+  ]
+  if (snap.summary.stalled > 0 || status === 'stalled') {
+    filterChips.splice(1, 0, { value: 'stalled', label: 'Stalled', tone: 'danger' })
+  }
+
   return (
     <Stack gap="sm">
-      <Row gap="xs" align="center">
-        <Box grow>
-          <Input
-            label="Filter tasks"
-            labelHidden
-            type="search"
-            placeholder="Search tasks, bots, notes, or questions"
-            value={query}
-            onChange={(value) => set(searchAtom, value)}
-          />
-        </Box>
-        <Select
-          label="Status"
+      <Box border radius="lg" padding="sm" background="card" gap="xs">
+        <Input
+          label="Filter tasks"
           labelHidden
-          value={status}
-          options={[
-            { value: 'all', label: 'All' },
-            { value: 'attention', label: 'Needs attention' },
-            { value: 'stalled', label: 'Stalled' },
-            { value: 'needs-you', label: 'Needs input' },
-            { value: 'in-progress', label: 'In progress' },
-            { value: 'waiting', label: 'Waiting' },
-            { value: 'planned', label: 'Queued' },
-            { value: 'scheduled', label: 'Scheduled' }
-          ]}
-          onChange={(value) => set(statusFilterAtom, value)}
+          type="search"
+          placeholder="Search tasks, bots, notes, or questions"
+          value={query}
+          onChange={(value) => set(searchAtom, value)}
         />
-      </Row>
+        <Row gap="xs" wrap>
+          {filterChips.map((chip) => {
+            const activeChip = status === chip.value
+            return (
+              <Button
+                key={chip.value}
+                size="xs"
+                variant={activeChip ? 'solid' : 'outline'}
+                tone={activeChip ? chip.tone : 'neutral'}
+                onPress={() => toggleTaskFilter(chip.value)}
+              >
+                {chip.label}
+              </Button>
+            )
+          })}
+        </Row>
+        {status !== 'all' ? (
+          <Text size="xs" muted>
+            Click a chip to filter. Click again to reset.
+          </Text>
+        ) : null}
+      </Box>
 
       {filtered.length === 0 && visibleQuestions.length === 0 ? (
         <EmptyState
@@ -695,10 +796,11 @@ function TasksTab({ snap }: { snap: HudSnapshot }) {
 }
 
 function AgentsTab({ snap }: { snap: HudSnapshot }) {
+  const filter = read(agentFilterAtom)
   if (snap.agents.length === 0) {
     return (
       <EmptyState
-        icon="activity"
+        icon="agent"
         title="No active agents"
         description="Start a chat or terminal agent in any workspace to monitor it here."
       />
@@ -717,83 +819,134 @@ function AgentsTab({ snap }: { snap: HudSnapshot }) {
   if (scheduledCount > 0) summaryParts.push(`${scheduledCount} scheduled`)
   if (tokenSummary) summaryParts.push(tokenSummary)
 
+  const filteredAgents = snap.agents.filter((agent) => {
+    if (filter === 'all') return true
+    if (filter === 'working') return agent.state === 'working'
+    if (filter === 'input') return agent.state === 'blocked' || agent.state === 'needs-input'
+    if (filter === 'waiting') return agent.state === 'waiting'
+    if (filter === 'scheduled') return agent.state === 'scheduled'
+    return true
+  })
+
+  const agentChips: Array<{ value: string; label: string; tone: Tone }> = [
+    { value: 'all', label: 'All', tone: 'accent' },
+    { value: 'working', label: 'Working', tone: 'success' },
+    { value: 'input', label: 'Input', tone: 'warning' },
+    { value: 'waiting', label: 'Waiting', tone: 'accent' },
+    { value: 'scheduled', label: 'Scheduled', tone: 'accent' }
+  ]
+
   return (
-    <Stack gap="xs">
-      <Text size="xs" muted>
-        {summaryParts.join(' · ')}
-      </Text>
-      <Box border radius="md" paddingX="sm" paddingY="xs" background="card" gap="xs">
-        {snap.agents.map((agent, idx) => {
-          const tokenText = formatTokens(agent.totalTokens)
-          const canJump = Boolean(agent.workspaceId || agent.terminalId)
-          const metaParts = [agent.agent, agent.workspaceName, agent.branch].filter(Boolean)
-          return (
-            <Stack key={agent.id} gap="xs">
-              {idx > 0 ? <Separator /> : null}
-              <Row justify="between" align="center" gap="xs">
-                <Row gap="xs" align="center">
-                  <Badge tone={agentTone(agent)}>
-                    {agentLabel(agent)}
-                  </Badge>
-                  {tokenText ? (
-                    <Text size="xs" muted>
-                      {tokenText}
-                    </Text>
-                  ) : null}
-                </Row>
-                <RelativeTime at={agent.stateStartedAt} format="short" muted />
-              </Row>
-              <Text size="sm" weight="medium" truncate>
-                {agent.title ?? agent.workspaceName ?? agent.id}
-              </Text>
-              {metaParts.length > 0 ? (
-                <Text size="xs" muted truncate>
-                  {metaParts.join(' · ')}
-                </Text>
-              ) : null}
-              {agent.stageComment || agent.lastMessage ? (
-                <Text size="xs" muted truncate>
-                  {agent.stageComment ?? agent.lastMessage}
-                </Text>
-              ) : null}
-              {agent.issueUrl || agent.prUrl || canJump ? (
-                <Row gap="xs" wrap>
-                  {agent.issueUrl ? (
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      icon="link"
-                      onPress={() => openExternalSafe(agent.issueUrl!)}
-                    >
-                      {agent.issueKey ?? 'Ticket'}
-                    </Button>
-                  ) : null}
-                  {agent.prUrl ? (
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      icon="open-external"
-                      onPress={() => openExternalSafe(agent.prUrl!)}
-                    >
-                      PR
-                    </Button>
-                  ) : null}
-                  {canJump ? (
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      icon="next"
-                      onPress={() => focusTarget(agent.workspaceId, agent.terminalId)}
-                    >
-                      Open
-                    </Button>
-                  ) : null}
-                </Row>
-              ) : null}
-            </Stack>
-          )
-        })}
+    <Stack gap="sm">
+      <Box border radius="lg" padding="sm" background="card" gap="xs">
+        <Text size="xs" muted>
+          {summaryParts.join(' · ')}
+        </Text>
+        <Row gap="xs" wrap>
+          {agentChips.map((chip) => {
+            const activeChip = filter === chip.value
+            return (
+              <Button
+                key={chip.value}
+                size="xs"
+                variant={activeChip ? 'solid' : 'outline'}
+                tone={activeChip ? chip.tone : 'neutral'}
+                onPress={() => toggleAgentFilter(chip.value)}
+              >
+                {chip.label}
+              </Button>
+            )
+          })}
+        </Row>
       </Box>
+
+      {filteredAgents.length === 0 ? (
+        <EmptyState
+          icon="agent"
+          title="No agents in this state"
+          description="Choose All to see every active agent."
+        >
+          <Button size="xs" variant="outline" onPress={() => set(agentFilterAtom, 'all')}>
+            Show all
+          </Button>
+        </EmptyState>
+      ) : (
+        <Box border radius="lg" padding="sm" background="card" gap="sm">
+          {filteredAgents.map((agent, idx) => {
+            const tokenText = formatTokens(agent.totalTokens)
+            const canJump = Boolean(agent.workspaceId || agent.terminalId)
+            const metaParts = [agent.workspaceName, agent.branch].filter(Boolean)
+            return (
+              <Stack key={agent.id} gap="xs">
+                {idx > 0 ? <Separator /> : null}
+                <Row justify="between" align="center" gap="xs">
+                  <Row gap="xs" align="center" wrap>
+                    <Badge tone={agentTone(agent)}>
+                      {agentLabel(agent)}
+                    </Badge>
+                    {agent.agent ? (
+                      <Badge tone="accent">{agent.agent}</Badge>
+                    ) : null}
+                    {tokenText ? (
+                      <Text size="xs" muted>
+                        {tokenText}
+                      </Text>
+                    ) : null}
+                  </Row>
+                  <RelativeTime at={agent.stateStartedAt} format="short" muted />
+                </Row>
+                <Text size="sm" weight="medium" truncate>
+                  {agent.title ?? agent.workspaceName ?? agent.id}
+                </Text>
+                {metaParts.length > 0 ? (
+                  <Text size="xs" muted truncate>
+                    {metaParts.join(' · ')}
+                  </Text>
+                ) : null}
+                {agent.stageComment || agent.lastMessage ? (
+                  <Text size="xs" muted truncate>
+                    {agent.stageComment ?? agent.lastMessage}
+                  </Text>
+                ) : null}
+                {agent.issueUrl || agent.prUrl || canJump ? (
+                  <Row gap="xs" wrap>
+                    {agent.issueUrl ? (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        icon="link"
+                        onPress={() => openExternalSafe(agent.issueUrl!)}
+                      >
+                        {agent.issueKey ?? 'Ticket'}
+                      </Button>
+                    ) : null}
+                    {agent.prUrl ? (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        icon="open-external"
+                        onPress={() => openExternalSafe(agent.prUrl!)}
+                      >
+                        PR
+                      </Button>
+                    ) : null}
+                    {canJump ? (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        icon="next"
+                        onPress={() => focusTarget(agent.workspaceId, agent.terminalId)}
+                      >
+                        Open
+                      </Button>
+                    ) : null}
+                  </Row>
+                ) : null}
+              </Stack>
+            )
+          })}
+        </Box>
+      )}
     </Stack>
   )
 }
@@ -818,6 +971,8 @@ function SlotsTab({ snap }: { snap: HudSnapshot }) {
   }
 
   const displayNames = slotDisplayNames(slots.rows.map((row) => row.slot))
+  const selectedKey = read(selectedSlotAtom)
+  const selectedSlot = slots.rows.find((row) => row.slot === selectedKey) ?? slots.rows[0] ?? null
   const rows: TableRow[] = slots.rows.map((row) => ({
     key: row.slot,
     cells: {
@@ -833,63 +988,86 @@ function SlotsTab({ snap }: { snap: HudSnapshot }) {
 
   return (
     <Stack gap="sm">
-      <Box border radius="md" paddingX="sm" paddingY="xs" background="card" gap="xs">
-        <Row justify="between" align="center">
-          <Text size="xs" weight="medium">
-            {slots.maxSlots > 0
-              ? `${slots.running} of ${slots.maxSlots} running`
-              : `${slots.running} running`}
-          </Text>
-          <Text size="xs" muted>
-            {`${slots.held} held · ${slots.free} free`}
-          </Text>
-        </Row>
-        {pct !== undefined ? <Progress label="Slot utilization" labelHidden value={pct} /> : null}
-      </Box>
       {slots.error ? <Callout tone="warning" title="Slot command failed">{slots.error}</Callout> : null}
-      <Table
-        label="Slot status"
-        columns={slotColumns}
-        rows={rows}
-        emptyText="No slots reported."
-        maxHeight="md"
-      />
-      {slots.rows.some((r) => r.issueUrl) ? (
-        <Row gap="xs" wrap>
-          {slots.rows
-            .filter((r) => r.issueUrl)
-            .map((r) => (
-              <Button
-                key={r.slot}
-                size="xs"
-                variant="outline"
-                icon="link"
-                onPress={() => openExternalSafe(r.issueUrl!)}
-              >
-                {`${displayNames.get(r.slot) ?? r.slot}: ${r.issueKey ?? 'Ticket'}`}
-              </Button>
-            ))}
-        </Row>
-      ) : null}
+      <Box border radius="lg" padding="sm" background="card" gap="sm">
+        <Stack gap="xs">
+          <Row justify="between" align="center">
+            <Text size="xs" weight="medium">
+              {slots.maxSlots > 0
+                ? `${slots.running} of ${slots.maxSlots} running`
+                : `${slots.running} running`}
+            </Text>
+            <Text size="xs" muted>
+              {`${slots.held} held · ${slots.free} free`}
+            </Text>
+          </Row>
+          {pct !== undefined ? <Progress label="Slot utilization" labelHidden value={pct} /> : null}
+        </Stack>
+
+        {slots.rows.length > 0 ? (
+          <Stack gap="xs">
+            <Row gap="xs" wrap>
+              {slots.rows.map((row) => {
+                const label = displayNames.get(row.slot) ?? row.slot
+                const isSelected = selectedSlot?.slot === row.slot
+                return (
+                  <Button
+                    key={row.slot}
+                    size="xs"
+                    variant={row.running || isSelected ? 'solid' : 'outline'}
+                    tone={row.running ? 'accent' : row.reserved ? 'accent' : 'neutral'}
+                    onPress={() => set(selectedSlotAtom, row.slot)}
+                  >
+                    {row.reserved ? `${label} (base)` : label}
+                  </Button>
+                )
+              })}
+            </Row>
+            <Text size="xs" muted>
+              Click a slot chip to inspect its lease and task.
+            </Text>
+          </Stack>
+        ) : null}
+
+        {selectedSlot ? (
+          <Stack gap="xs">
+            <Separator />
+            <Row justify="between" align="center" gap="xs">
+              <Stack gap="none">
+                <Text size="sm" weight="medium">
+                  {`Slot ${displayNames.get(selectedSlot.slot) ?? selectedSlot.slot} · ${selectedSlot.reserved ? `${selectedSlot.status} (reserved)` : selectedSlot.status}`}
+                </Text>
+                <Text size="xs" muted>
+                  {selectedSlot.task ?? selectedSlot.holder ?? (selectedSlot.reserved ? 'Reserved base slot' : 'Free and ready')}
+                </Text>
+              </Stack>
+              {selectedSlot.issueUrl ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  icon="link"
+                  onPress={() => openExternalSafe(selectedSlot.issueUrl!)}
+                >
+                  {selectedSlot.issueKey ?? 'Ticket'}
+                </Button>
+              ) : null}
+            </Row>
+          </Stack>
+        ) : null}
+
+        <Collapsible title="All slots">
+          <Table
+            label="Slot status"
+            columns={slotColumns}
+            rows={rows}
+            emptyText="No slots reported."
+            maxHeight="md"
+          />
+        </Collapsible>
+      </Box>
     </Stack>
   )
 }
-
-const scheduleColumns: TableColumn[] = [
-  { key: 'name', label: 'Name', width: 'auto', minWidth: 'sm' },
-  { key: 'agent', label: 'Agent', width: 'xs' },
-  { key: 'state', label: 'State', width: 'xs' },
-  { key: 'schedule', label: 'Schedule', width: 'sm', hideBelow: 'sm' },
-  { key: 'next', label: 'Next', width: 'xs' }
-]
-
-const watcherColumns: TableColumn[] = [
-  { key: 'name', label: 'Pull request', width: 'auto', minWidth: 'sm' },
-  { key: 'agent', label: 'Agent', width: 'xs' },
-  { key: 'state', label: 'State', width: 'xs' },
-  { key: 'trigger', label: 'Triggers', width: 'sm', hideBelow: 'sm' },
-  { key: 'last', label: 'Deadline', width: 'xs' }
-]
 
 function automationSummary(automations: HudAutomation[]): string {
   const enabled = automations.filter((auto) => auto.enabled).length
@@ -908,31 +1086,40 @@ function SchedulesTab({ snap }: { snap: HudSnapshot }) {
     )
   }
 
-  const rows: TableRow[] = schedules.map((auto) => ({
-    key: auto.id,
-    cells: {
-      name: auto.name,
-      agent: auto.agent,
-      state: auto.enabled ? 'Enabled' : 'Paused',
-      schedule: auto.schedule ?? 'One shot',
-      next: auto.nextRunAt ?? auto.deadlineAt
-        ? { type: 'relative', at: auto.nextRunAt ?? auto.deadlineAt!, format: 'short' }
-        : '—'
-    }
-  }))
-
   return (
     <Stack gap="xs">
       <Text size="xs" muted>
         {automationSummary(schedules)}
       </Text>
-      <Table
-        label="Schedules"
-        columns={scheduleColumns}
-        rows={rows}
-        emptyText="No schedules."
-        maxHeight="md"
-      />
+      <Box border radius="lg" padding="sm" background="card" gap="sm">
+        {schedules.map((auto, idx) => (
+          <Stack key={auto.id} gap="xs">
+            {idx > 0 ? <Separator /> : null}
+            <Row justify="between" align="center" gap="xs">
+              <Row gap="xs" align="center">
+                <Badge tone={auto.enabled ? 'success' : 'neutral'}>
+                  {auto.enabled ? 'Enabled' : 'Paused'}
+                </Badge>
+                <Text size="sm" weight="medium" truncate>
+                  {auto.name}
+                </Text>
+              </Row>
+              <Badge tone={auto.enabled ? 'accent' : 'neutral'}>{auto.agent}</Badge>
+            </Row>
+            <Row justify="between" align="center" gap="xs">
+              <Code>{auto.schedule ?? 'One shot'}</Code>
+              {auto.nextRunAt ?? auto.deadlineAt ? (
+                <Row gap="xs" align="center">
+                  <Text size="xs" muted>
+                    Next
+                  </Text>
+                  <RelativeTime at={auto.nextRunAt ?? auto.deadlineAt!} format="short" muted />
+                </Row>
+              ) : null}
+            </Row>
+          </Stack>
+        ))}
+      </Box>
     </Stack>
   )
 }
@@ -949,29 +1136,49 @@ function WatchersTab({ snap }: { snap: HudSnapshot }) {
     )
   }
 
-  const rows: TableRow[] = watchers.map((auto) => ({
-    key: auto.id,
-    cells: {
-      name: auto.name,
-      agent: auto.agent,
-      state: auto.enabled ? 'Watching' : 'Paused',
-      trigger: auto.trigger ?? 'Event',
-      last: auto.deadlineAt ? { type: 'relative', at: auto.deadlineAt, format: 'short' } : '—'
-    }
-  }))
-
   return (
     <Stack gap="xs">
       <Text size="xs" muted>
         {automationSummary(watchers)}
       </Text>
-      <Table
-        label="PR watchers"
-        columns={watcherColumns}
-        rows={rows}
-        emptyText="No PR watchers."
-        maxHeight="md"
-      />
+      <Box border radius="lg" padding="sm" background="card" gap="sm">
+        {watchers.map((auto, idx) => {
+          const triggers = (auto.trigger ?? 'Event').split(' · ').filter(Boolean)
+          return (
+            <Stack key={auto.id} gap="xs">
+              {idx > 0 ? <Separator /> : null}
+              <Row justify="between" align="center" gap="xs">
+                <Row gap="xs" align="center">
+                  <Badge tone={auto.enabled ? 'success' : 'neutral'}>
+                    {auto.enabled ? 'Watching' : 'Paused'}
+                  </Badge>
+                  <Text size="sm" weight="medium" truncate>
+                    {auto.name}
+                  </Text>
+                </Row>
+                <Badge tone={auto.enabled ? 'accent' : 'neutral'}>{auto.agent}</Badge>
+              </Row>
+              <Row justify="between" align="center" gap="xs" wrap>
+                <Row gap="xs" wrap>
+                  {triggers.map((trigger) => (
+                    <Badge key={trigger} tone="neutral">
+                      {trigger}
+                    </Badge>
+                  ))}
+                </Row>
+                {auto.deadlineAt ? (
+                  <Row gap="xs" align="center">
+                    <Text size="xs" muted>
+                      Deadline
+                    </Text>
+                    <RelativeTime at={auto.deadlineAt} format="short" muted />
+                  </Row>
+                ) : null}
+              </Row>
+            </Stack>
+          )
+        })}
+      </Box>
     </Stack>
   )
 }
@@ -986,7 +1193,10 @@ export default function Panel() {
     return (
       <Stack gap="md">
         <Row justify="between" align="center">
-          <Heading level={3}>Orchestrator HUD</Heading>
+          <Row gap="xs" align="center">
+            <Image src="assets/icon.png" alt="" size="xs" rounded />
+            <Heading level={3}>Orchestrator HUD</Heading>
+          </Row>
           <IconButton
             icon="refresh"
             label="Refresh status"
@@ -1017,7 +1227,7 @@ export default function Panel() {
     )
   }
 
-  const stalledItems = snap.items.filter((item) => item.stalled)
+  const badge = headerStatusBadge(snap)
   const verdict = formatVerdict(snap.summary, snap.items)
   const verdictTone: Tone =
     snap.summary.stalled > 0 ? 'danger' : snap.summary.needsYou > 0 ? 'warning' : 'neutral'
@@ -1030,14 +1240,16 @@ export default function Panel() {
 
   return (
     <Stack gap="sm">
+      <AttentionBanner snap={snap} />
+
       <Stack gap="none">
         <Row justify="between" align="center" gap="xs">
           <Row gap="xs" align="center">
+            <Image src="assets/icon.png" alt="" size="xs" rounded />
             <Heading level={3}>Orchestrator HUD</Heading>
+            <Badge tone={badge.tone}>{badge.label}</Badge>
             {snap.settings.botFilter ? (
-              <Text size="xs" muted>
-                {snap.settings.botFilter}
-              </Text>
+              <Badge tone="neutral">{snap.settings.botFilter}</Badge>
             ) : null}
           </Row>
           <Row gap="xs" align="center">
@@ -1058,25 +1270,6 @@ export default function Panel() {
       </Stack>
 
       <SummaryStrip snap={snap} />
-
-      {tab !== 'items' && stalledItems.length > 0 ? (
-        <Callout tone="danger" title={`${stalledItems.length} stalled`}>
-          <Row justify="between" align="center" gap="xs">
-            <Text size="xs" truncate>
-              {stalledItems[0].title}
-            </Text>
-            {stalledItems[0].workspaceId || stalledItems[0].terminalId ? (
-              <Button
-                size="xs"
-                variant="ghost"
-                onPress={() => focusTarget(stalledItems[0].workspaceId, stalledItems[0].terminalId)}
-              >
-                Jump
-              </Button>
-            ) : null}
-          </Row>
-        </Callout>
-      ) : null}
 
       {error ? (
         <Callout tone="danger" title="Could not load status">
@@ -1099,17 +1292,17 @@ export default function Panel() {
         <Tab value="items" label={`Tasks (${snap.items.length})`} icon="bot">
           <TasksTab snap={snap} />
         </Tab>
-        <Tab value="fleet" label={`Agents (${snap.agents.length})`} icon="activity">
+        <Tab value="fleet" label={`Agents (${snap.agents.length})`} icon="agent">
           <AgentsTab snap={snap} />
-        </Tab>
-        <Tab value="slots" label={slotsLabel} icon="layers">
-          <SlotsTab snap={snap} />
         </Tab>
         <Tab value="watchers" label={`Watchers (${watcherCount})`} icon="search">
           <WatchersTab snap={snap} />
         </Tab>
         <Tab value="automations" label={`Schedules (${scheduleCount})`} icon="calendar">
           <SchedulesTab snap={snap} />
+        </Tab>
+        <Tab value="slots" label={slotsLabel} icon="layers">
+          <SlotsTab snap={snap} />
         </Tab>
       </Tabs>
 

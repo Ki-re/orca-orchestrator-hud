@@ -757,23 +757,41 @@ struct SettingsCardView: View {
 
     VorssaintCard {
       VStack(alignment: .leading, spacing: 12) {
-        VStack(alignment: .leading, spacing: 6) {
-          Text("Data source")
-            .font(.system(size: 12.5, weight: .medium))
-            .foregroundStyle(palette.primaryText)
-          HStack(spacing: 7) {
-            ForEach(HudDataSourceMode.allCases) { mode in
-              VorssaintChip(
-                title: mode.label,
-                isSelected: model.sourceMode == mode
-              ) {
-                model.setSourceMode(mode)
+        HStack {
+          VStack(alignment: .leading, spacing: 1) {
+            Text("Claude Code integration")
+              .font(.system(size: 12.5, weight: .medium))
+              .foregroundStyle(palette.primaryText)
+            Text("Show Orca / Claude switcher and read ~/.claude")
+              .font(.system(size: 10.5))
+              .foregroundStyle(palette.tertiaryText)
+          }
+          Spacer()
+          Toggle("Claude Code integration", isOn: $model.claudeEnabled)
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .tint(palette.accentBlue)
+        }
+
+        if model.claudeEnabled {
+          VStack(alignment: .leading, spacing: 6) {
+            Text("Data source")
+              .font(.system(size: 12.5, weight: .medium))
+              .foregroundStyle(palette.primaryText)
+            HStack(spacing: 7) {
+              ForEach(HudDataSourceMode.allCases) { mode in
+                VorssaintChip(
+                  title: mode.label,
+                  isSelected: model.sourceMode == mode
+                ) {
+                  model.setSourceMode(mode)
+                }
               }
             }
+            Text("Read from Orca, Claude Code directly, or both")
+              .font(.system(size: 10.5))
+              .foregroundStyle(palette.tertiaryText)
           }
-          Text("Read from Orca, Claude Code directly, or both")
-            .font(.system(size: 10.5))
-            .foregroundStyle(palette.tertiaryText)
         }
 
         Divider().overlay(palette.divider)
@@ -820,31 +838,33 @@ struct SettingsCardView: View {
           }
         }
 
-        VorssaintDisclosure("Claude Code hooks (optional)") {
-          VStack(alignment: .leading, spacing: 7) {
-            Text("Add optional hooks to ~/.claude/settings.json for instant approval and turn updates without waiting on polling.")
-              .font(.system(size: 11))
-              .foregroundStyle(palette.secondaryText)
-              .fixedSize(horizontal: false, vertical: true)
-            VorssaintChip(
-              title: "Copy hook snippet",
-              symbolName: "doc.on.doc",
-              isSelected: true,
-              fullWidth: false
-            ) {
-              model.copyClaudeHookSnippet()
+        if model.claudeEnabled {
+          VorssaintDisclosure("Claude Code hooks (optional)") {
+            VStack(alignment: .leading, spacing: 7) {
+              Text("Add optional hooks to ~/.claude/settings.json for instant approval and turn updates without waiting on polling.")
+                .font(.system(size: 11))
+                .foregroundStyle(palette.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+              VorssaintChip(
+                title: "Copy hook snippet",
+                symbolName: "doc.on.doc",
+                isSelected: true,
+                fullWidth: false
+              ) {
+                model.copyClaudeHookSnippet()
+              }
             }
           }
         }
 
         VorssaintDisclosure("Configuration") {
           VStack(alignment: .leading, spacing: 6) {
-            ConfigLine(label: "Source mode", value: model.sourceMode.label)
-            if model.sourceMode != .orca {
+            ConfigLine(label: "Source mode", value: model.effectiveSourceMode.label)
+            if model.effectiveSourceMode != .orca {
               ConfigLine(label: "Claude CLI", value: model.resolvedClaudePath)
               ConfigLine(label: "Claude dir", value: model.resolvedClaudeDir)
             }
-            if model.sourceMode != .claude {
+            if model.effectiveSourceMode != .claude {
               ConfigLine(label: "Orca CLI", value: model.resolvedOrcaPath)
               ConfigLine(label: "Orca settings", value: model.resolvedSettingsPath)
               ConfigLine(label: "Bot filter", value: model.settingsSummary.botFilter?.isEmpty == false ? model.settingsSummary.botFilter! : "All bots")
@@ -889,9 +909,9 @@ struct SettingsCardView: View {
           model.openPrimaryTarget()
         } label: {
           HStack {
-            Image(systemName: model.sourceMode == .claude ? "folder" : "arrow.up.forward.app")
+            Image(systemName: model.effectiveSourceMode == .claude ? "folder" : "arrow.up.forward.app")
               .font(.system(size: 12, weight: .medium))
-            Text(model.sourceMode == .claude ? "Open ~/.claude folder" : "Open HUD in Orca")
+            Text(model.effectiveSourceMode == .claude ? "Open ~/.claude folder" : "Open HUD in Orca")
               .font(.system(size: 12.5, weight: .medium))
             Spacer()
             Image(systemName: "chevron.right")

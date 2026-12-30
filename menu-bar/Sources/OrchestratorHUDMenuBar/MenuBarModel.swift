@@ -12,6 +12,7 @@ final class MenuBarModel: ObservableObject {
   private var feedbackTask: Task<Void, Never>?
 
   private enum Keys {
+    static let claudeEnabled = "hud.claudeEnabled"
     static let sourceMode = "hud.sourceMode"
     static let autoRefresh = "hud.autoRefreshEnabled"
     static let refreshInterval = "hud.refreshIntervalSeconds"
@@ -25,6 +26,15 @@ final class MenuBarModel: ObservableObject {
   let resolvedClaudeDir: String
 
   @Published private(set) var snapshot: HudSnapshot = .empty
+  @Published var claudeEnabled: Bool {
+    didSet {
+      guard claudeEnabled != oldValue else { return }
+      defaults.set(claudeEnabled, forKey: Keys.claudeEnabled)
+      if !claudeEnabled && sourceMode != .orca {
+        sourceMode = .orca
+      }
+    }
+  }
   @Published var sourceMode: HudDataSourceMode {
     didSet {
       guard sourceMode != oldValue else { return }
@@ -36,6 +46,10 @@ final class MenuBarModel: ObservableObject {
         Task { await refresh() }
       }
     }
+  }
+
+  var effectiveSourceMode: HudDataSourceMode {
+    claudeEnabled ? sourceMode : .orca
   }
   @Published var selectedTab: HudTab = .tasks
   @Published var showingSettings = false
@@ -90,12 +104,18 @@ final class MenuBarModel: ObservableObject {
     self.settingsSummary = loadedSettings
 
     if let initialSourceMode {
+      self.claudeEnabled = initialSourceMode != .orca ? true : (defaults.object(forKey: Keys.claudeEnabled) == nil ? true : defaults.bool(forKey: Keys.claudeEnabled))
       self.sourceMode = initialSourceMode
-    } else if let rawMode = defaults.string(forKey: Keys.sourceMode),
-              let parsed = HudDataSourceMode(rawValue: rawMode) {
-      self.sourceMode = parsed
     } else {
-      self.sourceMode = .orca
+      let enabled = defaults.object(forKey: Keys.claudeEnabled) == nil ? true : defaults.bool(forKey: Keys.claudeEnabled)
+      self.claudeEnabled = enabled
+      if enabled,
+         let rawMode = defaults.string(forKey: Keys.sourceMode),
+         let parsed = HudDataSourceMode(rawValue: rawMode) {
+        self.sourceMode = parsed
+      } else {
+        self.sourceMode = .orca
+      }
     }
 
     if defaults.object(forKey: Keys.autoRefresh) != nil {
@@ -137,7 +157,7 @@ final class MenuBarModel: ObservableObject {
   }
 
   private func applyDemoSnapshot() {
-    switch sourceMode {
+    switch effectiveSourceMode {
     case .orca:
       let demo = HudSnapshot.demo
       snapshot = demo
@@ -243,7 +263,7 @@ final class MenuBarModel: ObservableObject {
     isRefreshing = true
     defer { isRefreshing = false }
 
-    let activeMode = sourceMode
+    let activeMode = effectiveSourceMode
     let settings = dataSource.loadSettingsSafe()
     settingsSummary = settings
 
@@ -452,7 +472,7 @@ final class MenuBarModel: ObservableObject {
   }
 
   func openPrimaryTarget() {
-    if sourceMode == .claude {
+    if effectiveSourceMode == .claude {
       openFolder(resolvedClaudeDir)
     } else {
       openInOrca()

@@ -1,4 +1,80 @@
+import AppKit
 import SwiftUI
+
+enum HudBranding {
+  static let menuBarIcon: NSImage = makeMenuBarTemplateIcon()
+
+  private static func makeMenuBarTemplateIcon() -> NSImage {
+    let size = NSSize(width: 18, height: 18)
+    let image = NSImage(size: size, flipped: false) { _ in
+      let center = CGPoint(x: 9.0, y: 9.0)
+      let rx: CGFloat = 7.4
+      let ry: CGFloat = 3.8
+      let tilt = CGFloat(24.0 * Double.pi / 180.0)
+
+      func orbitPoint(angle: CGFloat) -> CGPoint {
+        let lx = cos(angle) * rx
+        let ly = sin(angle) * ry
+        return CGPoint(
+          x: center.x + lx * cos(tilt) - ly * sin(tilt),
+          y: center.y + lx * sin(tilt) + ly * cos(tilt)
+        )
+      }
+
+      // Back orbital ellipse
+      let back = NSBezierPath()
+      back.appendOval(in: NSRect(x: -rx, y: -ry, width: rx * 2, height: ry * 2))
+      var backTransform = AffineTransform()
+      backTransform.translate(x: center.x, y: center.y)
+      backTransform.rotate(byRadians: tilt)
+      back.transform(using: backTransform)
+      back.lineWidth = 1.25
+      NSColor.black.withAlphaComponent(0.55).setStroke()
+      back.stroke()
+
+      // Solid 4-point command star core
+      let star = NSBezierPath()
+      let r: CGFloat = 3.45
+      let pinch = r * 0.27
+      star.move(to: CGPoint(x: center.x, y: center.y + r))
+      star.curve(to: CGPoint(x: center.x + r, y: center.y), controlPoint1: CGPoint(x: center.x + pinch, y: center.y + pinch), controlPoint2: CGPoint(x: center.x + pinch, y: center.y + pinch))
+      star.curve(to: CGPoint(x: center.x, y: center.y - r), controlPoint1: CGPoint(x: center.x + pinch, y: center.y - pinch), controlPoint2: CGPoint(x: center.x + pinch, y: center.y - pinch))
+      star.curve(to: CGPoint(x: center.x - r, y: center.y), controlPoint1: CGPoint(x: center.x - pinch, y: center.y - pinch), controlPoint2: CGPoint(x: center.x - pinch, y: center.y - pinch))
+      star.curve(to: CGPoint(x: center.x, y: center.y + r), controlPoint1: CGPoint(x: center.x - pinch, y: center.y + pinch), controlPoint2: CGPoint(x: center.x - pinch, y: center.y + pinch))
+      star.close()
+      NSColor.black.setFill()
+      star.fill()
+
+      // Front lower orbital sweep
+      let front = NSBezierPath()
+      let start = CGFloat.pi * 1.06
+      let end = CGFloat.pi * 1.94
+      for step in 0...28 {
+        let t = start + (end - start) * (CGFloat(step) / 28.0)
+        let p = orbitPoint(angle: t)
+        if step == 0 { front.move(to: p) } else { front.line(to: p) }
+      }
+      front.lineCapStyle = .round
+      front.lineWidth = 1.4
+      NSColor.black.setStroke()
+      front.stroke()
+
+      // Satellite agent nodes aligned on the orbit
+      let lead = orbitPoint(angle: 0.42)
+      let leadR: CGFloat = 1.65
+      NSColor.black.setFill()
+      NSBezierPath(ovalIn: NSRect(x: lead.x - leadR, y: lead.y - leadR, width: leadR * 2, height: leadR * 2)).fill()
+
+      let left = orbitPoint(angle: CGFloat.pi * 1.08)
+      let leftR: CGFloat = 1.1
+      NSBezierPath(ovalIn: NSRect(x: left.x - leftR, y: left.y - leftR, width: leftR * 2, height: leftR * 2)).fill()
+
+      return true
+    }
+    image.isTemplate = true
+    return image
+  }
+}
 
 struct HudPalette: Sendable {
   let scheme: ColorScheme
