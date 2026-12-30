@@ -1,11 +1,73 @@
+import AppKit
 import SwiftUI
 
 @main
+enum OrchestratorHUDEntryPoint {
+  static func main() {
+    let args = CommandLine.arguments
+    if let previewIndex = args.firstIndex(of: "--render-preview"), previewIndex + 1 < args.count {
+      let outputPath = args[previewIndex + 1]
+      var tabName = "tasks"
+      if let tabIndex = args.firstIndex(of: "--tab"), tabIndex + 1 < args.count {
+        tabName = args[tabIndex + 1].lowercased()
+      }
+      renderPreview(to: outputPath, tabName: tabName)
+      return
+    }
+    OrchestratorHUDMenuBarApp.main()
+  }
+
+  private static func renderPreview(to outputPath: String, tabName: String) {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.prohibited)
+
+    let model = MenuBarModel(demoMode: true)
+    switch tabName {
+    case "agents": model.selectTab(.agents)
+    case "watchers": model.selectTab(.watchers)
+    case "schedules": model.selectTab(.schedules)
+    case "slots": model.selectTab(.slots)
+    case "settings": model.showingSettings = true
+    default: model.selectTab(.tasks)
+    }
+
+    let view = MenuBarContentView(model: model, useScrollView: false)
+      .environment(\.colorScheme, model.appearance.colorScheme ?? .dark)
+    let renderer = ImageRenderer(content: view)
+    renderer.scale = 2.0
+
+    guard let cgImage = renderer.cgImage else {
+      fputs("Failed to render preview image\n", stderr)
+      Foundation.exit(1)
+    }
+
+    let bitmap = NSBitmapImageRep(cgImage: cgImage)
+    guard let pngData = bitmap.representation(using: .png, properties: [:]) else {
+      fputs("Failed to encode PNG preview\n", stderr)
+      Foundation.exit(1)
+    }
+
+    let outputURL = URL(fileURLWithPath: outputPath)
+    do {
+      try FileManager.default.createDirectory(
+        at: outputURL.deletingLastPathComponent(),
+        withIntermediateDirectories: true
+      )
+      try pngData.write(to: outputURL, options: .atomic)
+      Foundation.exit(0)
+    } catch {
+      fputs("Failed to write preview PNG: \(error.localizedDescription)\n", stderr)
+      Foundation.exit(1)
+    }
+  }
+}
+
 struct OrchestratorHUDMenuBarApp: App {
   @StateObject private var model: MenuBarModel
 
   init() {
-    let model = MenuBarModel()
+    let isDemo = CommandLine.arguments.contains("--demo")
+    let model = MenuBarModel(demoMode: isDemo)
     model.start()
     _model = StateObject(wrappedValue: model)
   }

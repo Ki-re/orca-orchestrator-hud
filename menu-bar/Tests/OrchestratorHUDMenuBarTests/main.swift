@@ -4,14 +4,44 @@ private func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
   precondition(condition(), message)
 }
 
-let itemData = Data(#"{"ok":true,"result":{"items":[{"number":12,"title":"APP-42 Add rate limiter","status":"needs_you","wait":{"text":"Choose a rollout"},"chat":{"id":"chat-9"},"links":[{"kind":"dispatch","ref":"ctx_abc"}]}]}}"#.utf8)
+// 1. Bot item parsing + needs_you detection
+let itemData = Data(#"{"ok":true,"result":{"items":[{"number":12,"title":"APP-42 Add rate limiter","status":"needs_you","wait":{"text":"Choose a rollout"},"chat":{"id":"chat-9"},"links":[{"kind":"dispatch","ref":"ctx_abc"},{"url":"https://github.com/acme/api/pull/88"}]}]}}"#.utf8)
 let items = try decodeOrcaResult(ItemsResult.self, from: itemData).items
 expect(items.count == 1, "Expected one bot item")
 expect(items[0].id == "12", "Bot item number was not preserved")
 expect(items[0].needsInput, "Needs You was not detected")
 expect(items[0].detail == "Choose a rollout", "wait.text was not preserved")
 expect(items[0].chatId == "chat-9", "chat.id was not preserved")
+expect(items[0].issueKey == "APP-42", "Issue key was not extracted")
+expect(items[0].prUrls == ["https://github.com/acme/api/pull/88"], "PR URL was not extracted")
+expect(items[0].dispatchIds == ["ctx_abc"], "Dispatch ID was not extracted")
 
+// 2. Structured bot-item question parsing (direct + events history fallback)
+let directQuestionData = Data(#"{"ok":true,"result":{"item":{"question":{"context":"Line one context.\n\nMore details.","questions":[{"prompt":"Pick rollout?","recommended":0,"options":["Soft warn","Hard block"]},{"prompt":"Include IP?","options":[{"label":"No","recommended":true},{"label":"Yes"}]}]}}}}"#.utf8)
+let directQuestion = parseBotItemQuestion(from: directQuestionData)
+expect(directQuestion != nil, "Direct structured question failed to parse")
+expect(directQuestion?.prompts.count == 2, "Expected two prompts")
+expect(directQuestion?.prompts[0].options[0].recommended == true, "Numeric recommended index failed")
+expect(directQuestion?.prompts[0].options[1].recommended == false, "Non-recommended option marked true")
+expect(directQuestion?.prompts[1].options[0].recommended == true, "Boolean recommended flag failed")
+
+let historyQuestionData = Data(#"{"ok":true,"result":{"item":{"status":"needs_you"},"events":[{"data":{"ask":{"context":"Historical ask context","decisions":[{"question":"Deploy now?","recommended":"Later","options":["Now","Later"]}]}}}]}}"#.utf8)
+let historyQuestion = parseBotItemQuestion(from: historyQuestionData)
+expect(historyQuestion?.context == "Historical ask context", "History fallback context failed")
+expect(historyQuestion?.prompts.first?.options[1].recommended == true, "String recommended match failed")
+
+// 3. Pending orchestration questions + linking
+let inboxData = Data(#"{"ok":true,"result":{"messages":[{"id":"q1","type":"question","question_status":"pending","from_handle":"dispatch:ctx_abc","to_handle":"run:run_9","subject":"Question","body":"Need rollout confirmation for APP-42","payload":"{\"options\":[\"Soft warn\",\"Hard block\"]}","created_at":1700000200},{"id":"q2","type":"question","question_status":"answered","body":"Should be ignored"}]}}"#.utf8)
+let parsedQuestions = parsePendingQuestions(from: inboxData)
+expect(parsedQuestions.count == 1, "Only pending questions should be returned")
+expect(parsedQuestions[0].dispatchId == "ctx_abc", "Dispatch ID missing from question")
+expect(parsedQuestions[0].runId == "run_9", "Run ID missing from question")
+expect(parsedQuestions[0].options == ["Soft warn", "Hard block"], "Question options missing")
+let linked = linkItemsAndQuestions(items: items, questions: parsedQuestions, automations: [])
+expect(linked.questions[0].itemId == items[0].linkKey, "Question did not link to matching bot item")
+expect(linked.items[0].questionIds == ["q1"], "Item did not record linked question ID")
+
+// 4. Watcher vs schedule classification & agent state distinction
 let automationData = Data(#"{"ok":true,"result":{"automations":[{"id":"watch-1","name":"PR acme/api#88","agentId":"antigravity","enabled":true,"once":{"by":1700000300000},"on":[{"source":"github","event":"ci_finished"},{"source":"github","event":"review"}]},{"id":"schedule-1","name":"Weekday sweep","agentId":"claude","rrule":"30 9 * * 1-5","nextRunAt":1700000200000,"enabled":true}]}}"#.utf8)
 let automations = try decodeOrcaResult(AutomationsResult.self, from: automationData).automations
 expect(automations[0].isWatcher, "PR watcher was not classified as a watcher")
@@ -22,13 +52,54 @@ expect(!automations[1].isWatcher, "Schedule was incorrectly classified as a watc
 expect(automations[1].agent == "claude", "Schedule agent was not preserved")
 expect(automations[1].schedule == "30 9 * * 1-5", "Cron schedule was not preserved")
 
-let slotData = Data(#"[{"n":1,"project":"dev-stack","state":"running","base":false,"holder":null,"issue":null},{"n":8,"project":"dev-stack-8","state":"parked","base":true,"holder":null,"issue":"APP-42"}]"#.utf8)
-let slots = try JSONDecoder().decode([HudSlot].self, from: slotData)
+let waitingAgent = HudAgent(orcaSessionId: "a-wait", paneKey: nil, title: "Waiting", agent: "claude", state: "waiting", workspace: "ws")
+expect(waitingAgent.isWaiting && !waitingAgent.needsInput, "Waiting agent must not be mislabeled as needsInput")
+
+// 5. Slot parsing across JSON array, wrapped object, and whitespace table
+let slotArrayData = Data(#"[{"n":1,"project":"dev-stack","state":"running","base":false,"holder":null,"issue":null},{"n":8,"project":"dev-stack-8","state":"parked","base":true,"holder":null,"issue":"APP-42"}]"#.utf8)
+let slots = try parseSlotOutput(slotArrayData, issueUrlTemplate: "https://linear.app/acme/issue/{key}")
 expect(slots[0].displayNumber == "1", "Base slot label is not numeric")
 expect(slots[0].isRunning, "Running slot was not detected")
 expect(slots[1].displayNumber == "8", "Numbered slot label is not numeric")
 expect(slots[1].isReserved, "base:true was not marked as reserved")
 expect(slots[1].issue == "APP-42", "Slot issue was not preserved")
+expect(slots[1].issueUrl == "https://linear.app/acme/issue/APP-42", "Slot issue URL template failed")
+
+let wrappedSlotData = Data(#"{"slots":[{"slot":"stack","status":"running","holder":"base"},{"slot":"stack-2","status":"stopped","holder":"alice","task":"APP-99"}]}"#.utf8)
+let wrappedSlots = try parseSlotOutput(wrappedSlotData)
+expect(wrappedSlots.count == 2, "Wrapped slot JSON failed")
+expect(wrappedSlots[0].displayNumber == "1", "Base sibling inference failed")
+expect(wrappedSlots[0].isReserved, "base holder was not marked reserved")
+expect(wrappedSlots[1].displayNumber == "2", "Suffix slot number failed")
+expect(wrappedSlots[1].issueKey == "APP-99", "Wrapped slot issueKey failed")
+
+let tableSlotData = Data("SLOT     STATUS   HOLDER  TASK\nstack    running  base    shared\nstack-3  stopped  -       APP-77\n".utf8)
+let tableSlots = try parseSlotOutput(tableSlotData)
+expect(tableSlots.count == 2, "Whitespace table slot parsing failed")
+expect(tableSlots[0].displayNumber == "1", "Table base slot label failed")
+expect(tableSlots[1].displayNumber == "3", "Table numbered slot label failed")
+
+// 6. URL safety + stall detection + summary counts
+expect(safeHttpURLString("javascript:alert(1)") == nil, "Non-HTTP URL must be rejected")
+expect(resolveIssueUrl(explicit: "javascript:bad", key: "APP-1", template: "https://linear.app/acme/issue/{key}") == "https://linear.app/acme/issue/APP-1", "Unsafe explicit URL was not replaced")
+expect(resolveIssueUrl(explicit: nil, key: "APP-1", template: "ftp://bad/{key}") == nil, "Unsafe template scheme must be rejected")
+
+let now = Date(timeIntervalSince1970: 1_700_005_000)
+let staleItem = HudItem(
+  uid: "stale-1",
+  number: 9,
+  title: "APP-9 Old task",
+  status: "in_progress",
+  note: nil,
+  wait: nil,
+  question: nil,
+  chat: nil,
+  links: nil,
+  updatedAt: now.addingTimeInterval(-35 * 60),
+  issueKey: "APP-9"
+)
+let detected = applyStallDetection(items: [staleItem], agents: [], thresholdMinutes: 25, now: now)
+expect(detected[0].stalled && detected[0].stallMinutes == 35, "Stall detection failed")
 
 let snapshot = HudSnapshot(
   items: [
@@ -52,4 +123,10 @@ expect(snapshot.watchers.count == 1, "Incorrect watcher count")
 expect(snapshot.schedules.count == 1, "Incorrect schedule count")
 expect(snapshot.slotsRunning == 1, "Incorrect running-slot count")
 
-print("All 4 menu bar verification checks passed")
+// 7. Demo fixture synthetic-data sanity check
+expect(!HudSnapshot.demo.items.isEmpty, "Demo snapshot must include sample items")
+expect(HudSnapshot.demo.items.allSatisfy { ($0.issueKey ?? "").hasPrefix("APP-") }, "Demo issue keys should use synthetic APP- prefix")
+expect(HudSnapshot.demo.watchers.allSatisfy { $0.name.contains("acme/api") }, "Demo watchers should use synthetic acme/api repo")
+expect(HudSnapshot.demo.slots.allSatisfy { ($0.project ?? "").hasPrefix("dev-stack") }, "Demo slots should use synthetic dev-stack names")
+
+print("All 7 menu bar verification checks passed")

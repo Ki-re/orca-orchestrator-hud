@@ -22,7 +22,7 @@ Orchestrator HUD keeps live progress, stalled-work alerts, issue links, PR links
 - **Issue-tracker linking:** Auto-detects **Linear**, **Jira**, **GitHub**, and **GitLab** issue URLs on bot tasks, workspaces, and slots. Also supports an optional `issueUrlTemplate` setting (using `{key}`) to turn key-only tickets like `APP-42` into one-click links.
 - **Optional Slots tab:** Point `slotCommand` (for example `make status JSON=1`) and `slotWorkingDir` at any command emitting JSON or a whitespace-aligned table to track slot usage, leases, reserved slots, and capacity against `maxSlots`. Compact slot labels show just the number when a numbered family and its base slot can be inferred.
 - **Watchers and Schedules tabs:** Separates GitHub/event-driven PR watchers from recurring and one-time schedules using real automation triggers. Watchers show event triggers and their `once.by` deadline; schedules show cron/one-shot timing and the next run. Every watcher and schedule also shows its assigned agent.
-- **Native macOS menu bar companion:** A separate SwiftUI app mirrors the HUD's live counts and sections in the menu bar, with automatic refresh and **Open in Orca**. See [menu-bar/README.md](./menu-bar/README.md).
+- **Native macOS menu bar companion:** A standalone SwiftUI app with a compact dark/light popover UI mirroring the HUD's live counts, structured questions, filter chips, watchers, schedules, non-blocking slots, and in-app settings—plus **Open in Orca**. See [menu-bar/README.md](./menu-bar/README.md) or download prebuilt `menubar-v*` builds from [GitHub Releases](https://github.com/Ki-re/orca-orchestrator-hud/releases).
 
 ## Installation
 

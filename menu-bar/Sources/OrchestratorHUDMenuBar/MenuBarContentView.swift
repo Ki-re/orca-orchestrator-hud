@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-private let relativeFormatter: RelativeDateTimeFormatter = {
+private let footerRelativeFormatter: RelativeDateTimeFormatter = {
   let formatter = RelativeDateTimeFormatter()
   formatter.unitsStyle = .short
   return formatter
@@ -9,225 +9,276 @@ private let relativeFormatter: RelativeDateTimeFormatter = {
 
 struct MenuBarContentView: View {
   @ObservedObject var model: MenuBarModel
+  var useScrollView = true
+  @Environment(\.colorScheme) private var systemScheme
+
+  private var resolvedScheme: ColorScheme {
+    model.appearance.colorScheme ?? systemScheme
+  }
 
   var body: some View {
-    VStack(spacing: 0) {
+    let palette = HudPalette(scheme: resolvedScheme)
+
+    VStack(spacing: 12) {
+      // 1. Contextual Top Hero Banner
+      if let banner = heroBanner(palette: palette) {
+        banner
+      }
+
+      // 2. Centered Brand Header
       HStack {
-        Text("Orchestrator HUD")
-          .font(.headline)
-        Spacer()
-        if model.isRefreshing {
-          ProgressView()
-            .controlSize(.small)
+        HStack(spacing: 5) {
+          Circle()
+            .fill(statusDotColor(palette))
+            .frame(width: 6.5, height: 6.5)
+          Text(model.headerStatusText)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(palette.secondaryText)
+            .lineLimit(1)
         }
-        Button("Refresh", systemImage: "arrow.clockwise") {
-          Task { await model.refresh() }
-        }
-        .disabled(model.isRefreshing)
-        .controlSize(.small)
-      }
-      .padding(12)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(palette.card, in: Capsule())
+        .overlay(Capsule().strokeBorder(palette.cardBorder, lineWidth: 1))
+        .frame(maxWidth: .infinity, alignment: .leading)
 
-      if let errorMessage = model.errorMessage {
-        Label(errorMessage, systemImage: "exclamationmark.triangle")
-          .font(.caption)
-          .foregroundStyle(.orange)
-          .lineLimit(2)
-          .padding([.leading, .trailing, .bottom], 12)
-      }
+        HudEmblemView(dotColor: statusDotColor(palette))
 
-      Divider()
-
-      ScrollView {
-        VStack(alignment: .leading, spacing: 16) {
-          HStack(spacing: 18) {
-            Metric(title: "Needs input", value: model.snapshot.needsYou, tone: .orange)
-            Metric(title: "Working", value: model.snapshot.working, tone: .green)
-            Metric(title: "Waiting", value: model.snapshot.waiting, tone: .secondary)
-            Metric(title: "Queued", value: model.snapshot.queued, tone: .secondary)
-            Metric(title: "Slots", value: model.snapshot.slotsRunning, tone: .blue)
+        HStack(spacing: 2) {
+          VorssaintHeaderIconButton(
+            symbolName: "arrow.clockwise",
+            help: "Refresh",
+            isDisabled: model.isRefreshing,
+            isSpinning: model.isRefreshing
+          ) {
+            Task { await model.refresh() }
           }
-
-          if model.snapshot.items.isEmpty && model.snapshot.agents.isEmpty && model.snapshot.automations.isEmpty {
-            VStack(spacing: 8) {
-              Image(systemName: "checkmark.circle")
-                .font(.title2)
-                .foregroundStyle(.secondary)
-              Text("No open work")
-                .font(.headline)
-              Text("Open bot tasks and active agents appear here.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 24)
-          } else {
-            if !model.snapshot.items.isEmpty {
-              Section("Tasks (\(model.snapshot.items.count))") {
-                ForEach(model.snapshot.items) { item in
-                  VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline) {
-                      StatusPill(text: item.statusLabel, tone: item.needsInput ? .orange : .secondary)
-                      Spacer()
-                    }
-                    Text(item.title)
-                      .font(.callout)
-                      .lineLimit(2)
-                    if let detail = item.detail {
-                      Text(detail)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                    }
-                  }
-                  .padding(.vertical, 2)
-                }
-              }
-            }
-
-            if !model.snapshot.agents.isEmpty {
-              Section("Agents (\(model.snapshot.agents.count))") {
-                ForEach(model.snapshot.agents) { agent in
-                  HStack(alignment: .firstTextBaseline) {
-                    Text(agent.displayTitle)
-                      .font(.callout)
-                      .lineLimit(1)
-                    Spacer()
-                    Text(agent.stateLabel)
-                      .font(.caption)
-                      .foregroundStyle(agent.needsInput ? .orange : .secondary)
-                  }
-                  if let agentName = agent.agent {
-                    Text(agentName)
-                      .font(.caption)
-                      .foregroundStyle(.secondary)
-                  }
-                }
-              }
-            }
-
-            if !model.snapshot.watchers.isEmpty {
-              Section("PR watchers (\(model.snapshot.watchers.count))") {
-                ForEach(model.snapshot.watchers) { automation in
-                  AutomationRow(automation: automation, showTrigger: true)
-                }
-              }
-            }
-
-            if !model.snapshot.schedules.isEmpty {
-              Section("Schedules (\(model.snapshot.schedules.count))") {
-                ForEach(model.snapshot.schedules) { automation in
-                  AutomationRow(automation: automation, showTrigger: false)
-                }
-              }
-            }
-
-            if !model.snapshot.slots.isEmpty {
-              Section("Slots (\(model.snapshot.slotsRunning)/\(model.snapshot.maxSlots))") {
-                ForEach(model.snapshot.slots) { slot in
-                  HStack {
-                    Text(slot.displayNumber)
-                      .font(.callout.monospacedDigit())
-                      .frame(minWidth: 24, alignment: .leading)
-                    Text(slot.state)
-                      .font(.caption)
-                      .foregroundStyle(slot.isRunning ? .green : .secondary)
-                    Spacer()
-                    Text(slot.issue ?? slot.holder ?? (slot.isReserved ? "Reserved" : "—"))
-                      .font(.caption)
-                      .foregroundStyle(.secondary)
-                      .lineLimit(1)
-                  }
-                }
-              }
-            }
+          VorssaintHeaderIconButton(
+            symbolName: "arrow.up.forward.app",
+            help: "Open in Orca"
+          ) {
+            model.openInOrca()
           }
         }
-        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+      }
+      .padding(.top, 2)
+
+      // 3. Icon-Only Segmented Tab Bar
+      HStack(spacing: 4) {
+        ForEach(HudTab.allCases) { tab in
+          SegmentedTabButton(
+            tab: tab,
+            isSelected: !model.showingSettings && model.selectedTab == tab,
+            dotColor: tabIndicatorColor(for: tab, palette: palette),
+            count: model.snapshot.badgeCount(for: tab)
+          ) {
+            model.selectTab(tab)
+          }
+        }
+      }
+      .padding(4)
+      .background(palette.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .strokeBorder(palette.cardBorder, lineWidth: 1)
+      )
+
+      // 4. Uppercase Tracked Section Header
+      HStack {
+        Text(model.showingSettings ? "SETTINGS" : model.selectedTab.sectionHeader)
+          .font(.system(size: 11, weight: .semibold))
+          .tracking(0.8)
+          .foregroundStyle(palette.secondaryText)
+        Spacer()
+        if let feedback = model.actionFeedback, model.isDemoMode {
+          Text(feedback)
+            .font(.system(size: 10.5))
+            .foregroundStyle(palette.accentBlue)
+        } else if !model.showingSettings && model.selectedTab == .slots && model.isLoadingSlots {
+          Text("Loading slots…")
+            .font(.system(size: 10.5))
+            .foregroundStyle(palette.tertiaryText)
+        } else if let lastUpdated = model.lastUpdated {
+          Text(updatedLabel(for: lastUpdated))
+            .font(.system(size: 10.5))
+            .foregroundStyle(palette.tertiaryText)
+        }
+      }
+      .padding(.horizontal, 2)
+
+      // 5. Active Section Card
+      Group {
+        if useScrollView {
+          ScrollView(.vertical, showsIndicators: false) {
+            activeSectionContent
+              .padding(.bottom, 2)
+          }
+          .frame(minHeight: 210, maxHeight: 390)
+        } else {
+          activeSectionContent
+            .padding(.bottom, 2)
+        }
       }
 
-      Divider()
-
-      HStack {
-        if let lastUpdated = model.lastUpdated {
-          Text("Updated \(relativeFormatter.localizedString(for: lastUpdated, relativeTo: Date()))")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+      // 6. Bottom 2-Button Footer
+      HStack(spacing: 10) {
+        VorssaintFooterButton(
+          title: "Settings",
+          symbolName: "gearshape",
+          isActive: model.showingSettings
+        ) {
+          model.toggleSettings()
         }
-        Spacer()
-        Button("Open in Orca", systemImage: "arrow.up.forward.app") {
-          model.openInOrca()
-        }
-        .controlSize(.small)
-        Button("Quit", systemImage: "power") {
+        VorssaintFooterButton(
+          title: "Quit",
+          symbolName: "power"
+        ) {
           model.stop()
           NSApplication.shared.terminate(nil)
         }
-        .controlSize(.small)
       }
-      .padding(12)
     }
-    .frame(width: 420, height: 640)
+    .padding(14)
+    .frame(width: 384)
+    .background(palette.canvas)
+    .preferredColorScheme(model.appearance.colorScheme)
+  }
+
+  @ViewBuilder
+  private var activeSectionContent: some View {
+    if model.showingSettings {
+      SettingsCardView(model: model)
+    } else {
+      switch model.selectedTab {
+      case .tasks:
+        TasksCardView(model: model)
+      case .agents:
+        AgentsCardView(model: model)
+      case .watchers:
+        AutomationsCardView(automations: model.snapshot.watchers, isWatcher: true)
+      case .schedules:
+        AutomationsCardView(automations: model.snapshot.schedules, isWatcher: false)
+      case .slots:
+        SlotsCardView(model: model)
+      }
+    }
+  }
+
+  private func updatedLabel(for date: Date) -> String {
+    let elapsed = Date().timeIntervalSince(date)
+    if abs(elapsed) < 5 {
+      return "Updated just now"
+    }
+    return "Updated \(footerRelativeFormatter.localizedString(for: date, relativeTo: Date()))"
+  }
+
+  private func heroBanner(palette: HudPalette) -> VorssaintBanner? {
+    let s = model.snapshot
+    if s.stalled > 0 || s.needsYou > 0 {
+      let title: String
+      if s.stalled > 0 && s.needsYou > 0 {
+        title = "\(s.stalled) stalled · \(s.needsYou) waiting"
+      } else if s.stalled > 0 {
+        title = "\(s.stalled) \(s.stalled == 1 ? "task" : "tasks") stalled"
+      } else {
+        title = "\(s.needsYou) \(s.needsYou == 1 ? "decision" : "decisions") waiting"
+      }
+      let first = s.firstAttentionItem
+      let subtitle = first?.title ?? s.unlinkedQuestions.first?.displaySubject ?? "Input needed in Orca"
+      let canOpenSingleChat = s.stalled == 0 && s.needsYou == 1 && first?.chatId != nil
+
+      return VorssaintBanner(
+        title: title,
+        subtitle: subtitle,
+        symbolName: s.stalled > 0 ? "exclamationmark.triangle.fill" : "bell.badge.fill",
+        buttonTitle: canOpenSingleChat ? "Open" : "Review",
+        background: s.stalled > 0 ? palette.dangerBanner : palette.warningBanner
+      ) {
+        if canOpenSingleChat, let item = first, let chatId = item.chatId {
+          model.openChat(bot: item.bot, chatId: chatId)
+        } else {
+          model.reviewAttention()
+        }
+      }
+    }
+
+    if let error = model.errorMessage {
+      return VorssaintBanner(
+        title: "Could not reach Orca",
+        subtitle: error,
+        symbolName: "wifi.exclamationmark",
+        buttonTitle: "Retry",
+        background: palette.dangerBanner
+      ) {
+        Task { await model.refresh() }
+      }
+    }
+
+    return nil
+  }
+
+  private func statusDotColor(_ palette: HudPalette) -> Color {
+    if model.snapshot.stalled > 0 || model.errorMessage != nil { return palette.danger }
+    if model.snapshot.needsYou > 0 { return palette.warning }
+    if model.snapshot.working > 0 { return palette.success }
+    return palette.secondaryText
+  }
+
+  private func tabIndicatorColor(for tab: HudTab, palette: HudPalette) -> Color? {
+    switch tab {
+    case .tasks:
+      if model.snapshot.stalled > 0 { return palette.danger }
+      if model.snapshot.needsYou > 0 { return palette.warning }
+      return nil
+    case .agents:
+      return model.snapshot.working > 0 ? palette.success : nil
+    case .watchers:
+      return nil
+    case .schedules:
+      return nil
+    case .slots:
+      return model.snapshot.slotsError != nil ? palette.warning : nil
+    }
   }
 }
 
-private struct Metric: View {
-  let title: String
-  let value: Int
-  let tone: Color
+private struct SegmentedTabButton: View {
+  @Environment(\.colorScheme) private var colorScheme
+  @StateObject private var hoverState = LocalBoolState()
+
+  let tab: HudTab
+  let isSelected: Bool
+  let dotColor: Color?
+  let count: Int
+  let action: () -> Void
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 1) {
-      Text(title)
-        .font(.caption2)
-        .foregroundStyle(.secondary)
-      Text("\(value)")
-        .font(.title3)
-        .fontWeight(.semibold)
-        .foregroundStyle(tone)
-    }
-  }
-}
+    let palette = HudPalette(scheme: colorScheme)
+    Button(action: action) {
+      ZStack(alignment: .topTrailing) {
+        Image(systemName: tab.symbolName)
+          .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+          .foregroundStyle(isSelected ? palette.activeTabIcon : (hoverState.value ? palette.primaryText : palette.inactiveTabIcon))
+          .frame(maxWidth: .infinity)
+          .frame(height: 30)
+          .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+              .fill(isSelected ? palette.activeTabTint : (hoverState.value ? palette.chip.opacity(0.6) : Color.clear))
+          )
 
-private struct StatusPill: View {
-  let text: String
-  let tone: Color
-
-  var body: some View {
-    Text(text)
-      .font(.caption2)
-      .fontWeight(.medium)
-      .foregroundStyle(tone)
-      .padding(.horizontal, 6)
-      .padding(.vertical, 2)
-      .background(tone.opacity(0.12), in: Capsule())
-  }
-}
-
-private struct AutomationRow: View {
-  let automation: HudAutomation
-  let showTrigger: Bool
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 3) {
-      Text(automation.name)
-        .font(.callout)
-        .lineLimit(2)
-      HStack(spacing: 6) {
-        Text(automation.agent)
-        Text("·")
-        Text(automation.isEnabled ? (automation.isWatcher ? "Watching" : "Enabled") : "Paused")
-        Text("·")
-        Text(showTrigger ? automation.triggerLabel : automation.schedule)
+        if let dotColor {
+          Circle()
+            .fill(dotColor)
+            .frame(width: 5.5, height: 5.5)
+            .offset(x: -10, y: 5)
+        }
       }
-      .font(.caption)
-      .foregroundStyle(.secondary)
-      if let deadline = automation.deadline {
-        Text("\(showTrigger ? "Deadline" : "Next") \(relativeFormatter.localizedString(for: deadline, relativeTo: Date()))")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-      }
+      .contentShape(Rectangle())
     }
-    .padding(.vertical, 2)
+    .buttonStyle(PressScaleButtonStyle())
+    .onHover { hoverState.value = $0 }
+    .help("\(tab.title) (\(count))")
+    .accessibilityLabel("\(tab.title), \(count)")
   }
 }

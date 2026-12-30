@@ -1,0 +1,510 @@
+import SwiftUI
+
+struct HudPalette: Sendable {
+  let scheme: ColorScheme
+
+  var isDark: Bool { scheme == .dark }
+
+  var canvas: Color {
+    isDark ? Color(red: 0.082, green: 0.082, blue: 0.090) : Color(red: 0.953, green: 0.957, blue: 0.969)
+  }
+
+  var card: Color {
+    isDark ? Color(red: 0.118, green: 0.118, blue: 0.130) : Color.white
+  }
+
+  var cardBorder: Color {
+    isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.09)
+  }
+
+  var divider: Color {
+    isDark ? Color.white.opacity(0.075) : Color.black.opacity(0.08)
+  }
+
+  var chip: Color {
+    isDark ? Color(red: 0.173, green: 0.173, blue: 0.192) : Color(red: 0.910, green: 0.914, blue: 0.933)
+  }
+
+  var chipHover: Color {
+    isDark ? Color(red: 0.215, green: 0.215, blue: 0.240) : Color(red: 0.855, green: 0.863, blue: 0.890)
+  }
+
+  var primaryText: Color {
+    isDark ? Color.white.opacity(0.94) : Color.black.opacity(0.90)
+  }
+
+  var secondaryText: Color {
+    isDark ? Color.white.opacity(0.56) : Color.black.opacity(0.56)
+  }
+
+  var tertiaryText: Color {
+    isDark ? Color.white.opacity(0.40) : Color.black.opacity(0.40)
+  }
+
+  var accentBlue: Color {
+    Color(red: 0.184, green: 0.486, blue: 0.965)
+  }
+
+  var activeTabTint: Color {
+    accentBlue.opacity(isDark ? 0.22 : 0.14)
+  }
+
+  var activeTabIcon: Color {
+    isDark ? Color(red: 0.34, green: 0.60, blue: 1.0) : accentBlue
+  }
+
+  var inactiveTabIcon: Color {
+    isDark ? Color.white.opacity(0.58) : Color.black.opacity(0.52)
+  }
+
+  var warning: Color {
+    Color(red: 0.961, green: 0.620, blue: 0.043)
+  }
+
+  var warningBanner: Color {
+    Color(red: 0.886, green: 0.467, blue: 0.039)
+  }
+
+  var danger: Color {
+    Color(red: 0.937, green: 0.267, blue: 0.267)
+  }
+
+  var dangerBanner: Color {
+    Color(red: 0.824, green: 0.192, blue: 0.192)
+  }
+
+  var success: Color {
+    Color(red: 0.133, green: 0.773, blue: 0.369)
+  }
+
+  var reserved: Color {
+    Color(red: 0.506, green: 0.549, blue: 0.973)
+  }
+
+  var inputBackground: Color {
+    isDark ? Color.black.opacity(0.28) : Color(red: 0.955, green: 0.957, blue: 0.970)
+  }
+}
+
+extension HudAppearance {
+  var colorScheme: ColorScheme? {
+    switch self {
+    case .dark: .dark
+    case .light: .light
+    case .system: nil
+    }
+  }
+}
+
+struct PressScaleButtonStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
+      .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+  }
+}
+
+struct VorssaintCard<Content: View>: View {
+  @Environment(\.colorScheme) private var colorScheme
+  let padding: CGFloat
+  @ViewBuilder let content: () -> Content
+
+  init(padding: CGFloat = 14, @ViewBuilder content: @escaping () -> Content) {
+    self.padding = padding
+    self.content = content
+  }
+
+  var body: some View {
+    let palette = HudPalette(scheme: colorScheme)
+    content()
+      .padding(padding)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(palette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
+          .strokeBorder(palette.cardBorder, lineWidth: 1)
+      )
+  }
+}
+
+struct VorssaintBanner: View {
+  let title: String
+  let subtitle: String
+  let symbolName: String
+  let buttonTitle: String
+  let background: Color
+  let action: () -> Void
+
+  var body: some View {
+    HStack(spacing: 11) {
+      ZStack {
+        Circle()
+          .fill(Color.white.opacity(0.20))
+          .frame(width: 28, height: 28)
+        Image(systemName: symbolName)
+          .font(.system(size: 13, weight: .bold))
+          .foregroundStyle(.white)
+      }
+
+      VStack(alignment: .leading, spacing: 1) {
+        Text(title)
+          .font(.system(size: 13, weight: .semibold))
+          .foregroundStyle(.white)
+          .lineLimit(1)
+        Text(subtitle)
+          .font(.system(size: 11, weight: .medium))
+          .foregroundStyle(Color.white.opacity(0.84))
+          .lineLimit(1)
+      }
+
+      Spacer(minLength: 6)
+
+      Button(action: action) {
+        Text(buttonTitle)
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(background)
+          .padding(.horizontal, 12)
+          .padding(.vertical, 5)
+          .background(Color.white, in: Capsule())
+      }
+      .buttonStyle(PressScaleButtonStyle())
+    }
+    .padding(.horizontal, 13)
+    .padding(.vertical, 10)
+    .background(background, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+  }
+}
+
+final class LocalBoolState: ObservableObject {
+  @Published var value: Bool
+
+  init(_ initialValue: Bool = false) {
+    self.value = initialValue
+  }
+}
+
+struct VorssaintChip: View {
+  @Environment(\.colorScheme) private var colorScheme
+  @StateObject private var hoverState = LocalBoolState()
+
+  let title: String
+  var symbolName: String?
+  let isSelected: Bool
+  var activeColor: Color?
+  var fullWidth = true
+  let action: () -> Void
+
+  var body: some View {
+    let palette = HudPalette(scheme: colorScheme)
+    let fill = isSelected
+      ? (activeColor ?? palette.accentBlue)
+      : (hoverState.value ? palette.chipHover : palette.chip)
+    let foreground = isSelected ? Color.white : palette.primaryText
+
+    Button(action: action) {
+      HStack(spacing: 4) {
+        if let symbolName {
+          Image(systemName: symbolName)
+            .font(.system(size: 10, weight: .semibold))
+        }
+        Text(title)
+          .font(.system(size: 11.5, weight: .semibold))
+          .lineLimit(1)
+          .minimumScaleFactor(0.85)
+      }
+      .foregroundStyle(foreground)
+      .frame(maxWidth: fullWidth ? .infinity : nil)
+      .frame(height: 27)
+      .padding(.horizontal, fullWidth ? 4 : 10)
+      .background(fill, in: Capsule())
+    }
+    .buttonStyle(PressScaleButtonStyle())
+    .onHover { hoverState.value = $0 }
+  }
+}
+
+struct VorssaintSlotChip: View {
+  @Environment(\.colorScheme) private var colorScheme
+  @StateObject private var hoverState = LocalBoolState()
+
+  let label: String
+  let isRunning: Bool
+  let isReserved: Bool
+  let isSelected: Bool
+  let action: () -> Void
+
+  var body: some View {
+    let palette = HudPalette(scheme: colorScheme)
+    let baseFill: Color = if isRunning {
+      palette.accentBlue
+    } else if isReserved {
+      palette.reserved.opacity(palette.isDark ? 0.28 : 0.20)
+    } else {
+      hoverState.value ? palette.chipHover : palette.chip
+    }
+    let foreground: Color = if isRunning {
+      .white
+    } else if isReserved {
+      palette.isDark ? Color(red: 0.78, green: 0.81, blue: 1.0) : Color(red: 0.28, green: 0.30, blue: 0.72)
+    } else {
+      palette.primaryText
+    }
+
+    Button(action: action) {
+      HStack(spacing: 4) {
+        if isRunning {
+          Circle()
+            .fill(palette.success)
+            .frame(width: 5, height: 5)
+        } else if isReserved {
+          Image(systemName: "lock.fill")
+            .font(.system(size: 8.5, weight: .semibold))
+        }
+        Text(label)
+          .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+          .lineLimit(1)
+      }
+      .foregroundStyle(foreground)
+      .frame(maxWidth: .infinity)
+      .frame(height: 28)
+      .background(baseFill, in: Capsule())
+      .overlay(
+        Capsule()
+          .strokeBorder(isSelected ? Color.white.opacity(palette.isDark ? 0.85 : 0.0) : Color.clear, lineWidth: 1.5)
+      )
+      .overlay(
+        Capsule()
+          .strokeBorder(isSelected && !palette.isDark ? palette.accentBlue : Color.clear, lineWidth: 1.5)
+      )
+    }
+    .buttonStyle(PressScaleButtonStyle())
+    .onHover { hoverState.value = $0 }
+  }
+}
+
+struct VorssaintFooterButton: View {
+  @Environment(\.colorScheme) private var colorScheme
+  @StateObject private var hoverState = LocalBoolState()
+
+  let title: String
+  let symbolName: String
+  var isActive = false
+  let action: () -> Void
+
+  var body: some View {
+    let palette = HudPalette(scheme: colorScheme)
+    let background = isActive
+      ? palette.activeTabTint
+      : (hoverState.value ? palette.chip : palette.card)
+    let border = isActive ? palette.accentBlue.opacity(0.45) : palette.cardBorder
+    let foreground = isActive ? palette.activeTabIcon : palette.primaryText
+
+    Button(action: action) {
+      HStack(spacing: 6) {
+        Image(systemName: symbolName)
+          .font(.system(size: 12, weight: .medium))
+        Text(title)
+          .font(.system(size: 12.5, weight: .medium))
+      }
+      .foregroundStyle(foreground)
+      .frame(maxWidth: .infinity)
+      .frame(height: 36)
+      .background(background, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+          .strokeBorder(border, lineWidth: 1)
+      )
+    }
+    .buttonStyle(PressScaleButtonStyle())
+    .onHover { hoverState.value = $0 }
+  }
+}
+
+struct VorssaintHeaderIconButton: View {
+  @Environment(\.colorScheme) private var colorScheme
+  @StateObject private var hoverState = LocalBoolState()
+
+  let symbolName: String
+  let help: String
+  var isDisabled = false
+  var isSpinning = false
+  let action: () -> Void
+
+  var body: some View {
+    let palette = HudPalette(scheme: colorScheme)
+    Button(action: action) {
+      Group {
+        if isSpinning {
+          ProgressView()
+            .controlSize(.small)
+            .scaleEffect(0.72)
+        } else {
+          Image(systemName: symbolName)
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(hoverState.value ? palette.primaryText : palette.secondaryText)
+        }
+      }
+      .frame(width: 26, height: 26)
+      .background(
+        RoundedRectangle(cornerRadius: 7, style: .continuous)
+          .fill(hoverState.value ? palette.chip : Color.clear)
+      )
+    }
+    .buttonStyle(PressScaleButtonStyle())
+    .disabled(isDisabled)
+    .help(help)
+    .accessibilityLabel(help)
+    .onHover { hoverState.value = $0 }
+  }
+}
+
+struct VorssaintDisclosure<Content: View>: View {
+  @Environment(\.colorScheme) private var colorScheme
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @StateObject private var expandedState: LocalBoolState
+
+  let title: String
+  @ViewBuilder let content: () -> Content
+
+  init(_ title: String, initiallyExpanded: Bool = false, @ViewBuilder content: @escaping () -> Content) {
+    self.title = title
+    self._expandedState = StateObject(wrappedValue: LocalBoolState(initiallyExpanded))
+    self.content = content
+  }
+
+  var body: some View {
+    let palette = HudPalette(scheme: colorScheme)
+    VStack(alignment: .leading, spacing: 8) {
+      Button {
+        if reduceMotion {
+          expandedState.value.toggle()
+        } else {
+          withAnimation(.spring(response: 0.25, dampingFraction: 1.0)) {
+            expandedState.value.toggle()
+          }
+        }
+      } label: {
+        HStack(spacing: 6) {
+          Image(systemName: "chevron.right")
+            .font(.system(size: 9.5, weight: .semibold))
+            .rotationEffect(.degrees(expandedState.value ? 90 : 0))
+            .foregroundStyle(palette.secondaryText)
+          Text(title)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(palette.secondaryText)
+          Spacer()
+        }
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+
+      if expandedState.value {
+        content()
+          .transition(.opacity)
+      }
+    }
+  }
+}
+
+struct VorssaintStatusBadge: View {
+  let label: String
+  let color: Color
+
+  var body: some View {
+    Text(label)
+      .font(.system(size: 10.5, weight: .semibold))
+      .foregroundStyle(color)
+      .padding(.horizontal, 7)
+      .padding(.vertical, 2)
+      .background(color.opacity(0.14), in: Capsule())
+  }
+}
+
+struct HudEmblemView: View {
+  @Environment(\.colorScheme) private var colorScheme
+  let dotColor: Color
+
+  var body: some View {
+    let palette = HudPalette(scheme: colorScheme)
+    ZStack {
+      Circle()
+        .stroke(palette.primaryText.opacity(0.88), lineWidth: 1.7)
+        .frame(width: 28, height: 28)
+      Circle()
+        .stroke(palette.primaryText.opacity(0.32), lineWidth: 1.1)
+        .frame(width: 19, height: 19)
+      PulseWaveShape()
+        .stroke(palette.primaryText, style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
+        .frame(width: 24, height: 14)
+      Circle()
+        .fill(dotColor)
+        .frame(width: 6.5, height: 6.5)
+        .overlay(Circle().stroke(palette.canvas, lineWidth: 1.2))
+        .offset(x: 10, y: -9.5)
+    }
+    .frame(width: 34, height: 34)
+    .accessibilityHidden(true)
+  }
+}
+
+private nonisolated struct PulseWaveShape: Shape {
+  func path(in rect: CGRect) -> Path {
+    var path = Path()
+    let midY = rect.midY
+    let w = rect.width
+    let h = rect.height
+    path.move(to: CGPoint(x: 0, y: midY))
+    path.addLine(to: CGPoint(x: w * 0.24, y: midY))
+    path.addLine(to: CGPoint(x: w * 0.36, y: midY + h * 0.22))
+    path.addLine(to: CGPoint(x: w * 0.48, y: midY - h * 0.44))
+    path.addLine(to: CGPoint(x: w * 0.62, y: midY + h * 0.42))
+    path.addLine(to: CGPoint(x: w * 0.72, y: midY - h * 0.14))
+    path.addLine(to: CGPoint(x: w * 0.80, y: midY))
+    path.addLine(to: CGPoint(x: w, y: midY))
+    return path
+  }
+}
+
+nonisolated struct FlowRowLayout: Layout {
+  var spacing: CGFloat = 6
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let maxWidth = proposal.width ?? .greatestFiniteMagnitude
+    var currentX: CGFloat = 0
+    var currentY: CGFloat = 0
+    var rowHeight: CGFloat = 0
+    var totalWidth: CGFloat = 0
+
+    for subview in subviews {
+      let size = subview.sizeThatFits(.unspecified)
+      if currentX > 0 && currentX + size.width > maxWidth {
+        totalWidth = max(totalWidth, currentX - spacing)
+        currentX = 0
+        currentY += rowHeight + spacing
+        rowHeight = 0
+      }
+      currentX += size.width + spacing
+      rowHeight = max(rowHeight, size.height)
+    }
+    totalWidth = max(totalWidth, max(0, currentX - spacing))
+    return CGSize(width: min(totalWidth, maxWidth), height: currentY + rowHeight)
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    var currentX = bounds.minX
+    var currentY = bounds.minY
+    var rowHeight: CGFloat = 0
+
+    for subview in subviews {
+      let size = subview.sizeThatFits(.unspecified)
+      if currentX > bounds.minX && currentX + size.width > bounds.maxX {
+        currentX = bounds.minX
+        currentY += rowHeight + spacing
+        rowHeight = 0
+      }
+      subview.place(at: CGPoint(x: currentX, y: currentY), proposal: ProposedViewSize(size))
+      currentX += size.width + spacing
+      rowHeight = max(rowHeight, size.height)
+    }
+  }
+}

@@ -9,6 +9,20 @@ private enum CLIError: LocalizedError {
   }
 }
 
+nonisolated struct CoreHudPayload: Sendable {
+  let settings: HudSettings
+  let items: [HudItem]
+  let questions: [HudQuestion]
+  let agents: [HudAgent]
+  let automations: [HudAutomation]
+}
+
+nonisolated struct SlotLoadResult: Sendable {
+  let slots: [HudSlot]
+  let configured: Bool
+  let error: String?
+}
+
 nonisolated struct CLIClient: Sendable {
   let orcaExecutable: String
   let settingsURL: URL
@@ -23,34 +37,82 @@ nonisolated struct CLIClient: Sendable {
     )
   )
 
-  func loadSnapshot() async throws -> HudSnapshot {
-    let settings = (try? loadSettings()) ?? .defaults
-    async let items = loadItems(botFilter: settings.botFilter)
-    async let agents = loadAgents()
-    async let automations = loadAutomations()
-    async let slots = loadSlots(settings: settings)
-    let (itemRows, agentRows, automationRows, slotRows) = try await (items, agents, automations, slots)
-    return HudSnapshot(
-      items: itemRows,
-      agents: agentRows,
-      automations: automationRows,
-      slots: slotRows,
-      maxSlots: settings.maxSlots ?? slotRows.count
+  func loadSettingsSafe() -> HudSettings {
+    (try? JSONDecoder().decode(HudSettings.self, from: Data(contentsOf: settingsURL))) ?? .defaults
+  }
+
+  func loadCoreData(settings: HudSettings) async throws -> CoreHudPayload {
+    async let itemsTask = loadItems(botFilter: settings.botFilter, issueUrlTemplate: settings.issueUrlTemplate)
+    async let agentsTask = loadAgents()
+    async let automationsTask = loadAutomations()
+    async let questionsTask = loadPendingQuestions()
+
+    let (rawItems, agents, automations, rawQuestions) = try await (itemsTask, agentsTask, automationsTask, questionsTask)
+    let linked = linkItemsAndQuestions(items: rawItems, questions: rawQuestions, automations: automations)
+    let threshold = settings.stallThresholdMinutes ?? 25
+    let stalledItems = applyStallDetection(items: linked.items, agents: agents, thresholdMinutes: threshold)
+      .sorted { lhs, rhs in
+        if lhs.sortRank != rhs.sortRank { return lhs.sortRank < rhs.sortRank }
+        return (rhs.updatedAt ?? .distantPast) < (lhs.updatedAt ?? .distantPast)
+      }
+    let sortedAgents = agents.sorted { lhs, rhs in
+      if lhs.sortRank != rhs.sortRank { return lhs.sortRank < rhs.sortRank }
+      return (rhs.stateStartedAt ?? .distantPast) < (lhs.stateStartedAt ?? .distantPast)
+    }
+
+    return CoreHudPayload(
+      settings: settings,
+      items: stalledItems,
+      questions: linked.questions.sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) },
+      agents: sortedAgents,
+      automations: automations
     )
+  }
+
+  func loadSlots(settings: HudSettings) async -> SlotLoadResult {
+    guard let command = settings.slotCommand?.trimmingCharacters(in: .whitespacesAndNewlines), !command.isEmpty else {
+      return SlotLoadResult(slots: [], configured: false, error: nil)
+    }
+    let parts = splitCommand(command)
+    guard let executable = parts.first else {
+      return SlotLoadResult(slots: [], configured: true, error: "Slot command is empty.")
+    }
+    do {
+      let cwd = settings.slotWorkingDir.map { URL(fileURLWithPath: NSString(string: $0).expandingTildeInPath) }
+      let data = try await runProcess(executable: executable, args: Array(parts.dropFirst()), cwd: cwd)
+      let rows = try parseSlotOutput(data, issueUrlTemplate: settings.issueUrlTemplate)
+      return SlotLoadResult(slots: rows, configured: true, error: nil)
+    } catch {
+      return SlotLoadResult(slots: [], configured: true, error: error.localizedDescription)
+    }
   }
 
   func openInOrca() async throws {
     _ = try await runOrca(["plugin", "open", "ki-re.orchestrator-hud", "--panel", "hud"])
   }
 
-  private func loadSettings() throws -> HudSettings {
-    try JSONDecoder().decode(HudSettings.self, from: Data(contentsOf: settingsURL))
+  func openChat(bot: String, chatId: String) async throws {
+    _ = try await runOrca(["bot", "chats", "open", chatId, "--bot", bot, "--focus", "--json"])
   }
 
-  private func loadItems(botFilter: String?) async throws -> [HudItem] {
+  func answerQuestion(id: String, body: String, runId: String?) async throws {
+    var args = ["orchestration", "reply", "--id", id, "--body", body]
+    if let runId, !runId.isEmpty {
+      args.append(contentsOf: ["--run", runId])
+    }
+    args.append(contentsOf: ["--from", "plugin:orchestrator-hud", "--json"])
+    let data = try await runOrca(args)
+    if let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+       (dict["ok"] as? Bool) == false {
+      let error = dict["error"] as? [String: Any]
+      throw CLIError.commandFailed((error?["message"] as? String) ?? "Orca rejected the answer.")
+    }
+  }
+
+  private func loadItems(botFilter: String?, issueUrlTemplate: String?) async throws -> [HudItem] {
     let botNames: [String]
-    if let botFilter, !botFilter.isEmpty {
-      botNames = [botFilter]
+    if let botFilter, !botFilter.trimmingCharacters(in: .whitespaces).isEmpty {
+      botNames = [botFilter.trimmingCharacters(in: .whitespaces)]
     } else {
       nonisolated struct BotListResult: Decodable { let bots: [BotRecord] }
       nonisolated struct BotRecord: Decodable { let name: String }
@@ -58,12 +120,45 @@ nonisolated struct CLIClient: Sendable {
       botNames = try decodeOrcaResult(BotListResult.self, from: data).bots.map(\.name)
     }
 
-    var items: [HudItem] = []
+    var allItems: [HudItem] = []
     for name in botNames {
       let data = try await runOrca(["bot", "item", "list", "--bot", name, "--limit", "100", "--json"])
-      items.append(contentsOf: try decodeOrcaResult(ItemsResult.self, from: data).items)
+      var parsed = try decodeOrcaResult(ItemsResult.self, from: data).items
+      for index in parsed.indices {
+        parsed[index].bot = name
+        parsed[index].issueUrl = resolveIssueUrl(
+          explicit: parsed[index].issueUrl,
+          key: parsed[index].issueKey,
+          template: issueUrlTemplate
+        )
+      }
+
+      // Enrich structured question context for needs-you items in parallel.
+      let itemsNeedingDetail = parsed.enumerated().filter { $0.element.normalizedStatus == "needs-you" }
+      if !itemsNeedingDetail.isEmpty {
+        let details = await withTaskGroup(of: (Int, HudItemQuestion?).self) { group in
+          for (index, item) in itemsNeedingDetail {
+            group.addTask {
+              guard let raw = try? await runOrca(["bot", "item", "show", item.id, "--json"]) else {
+                return (index, nil)
+              }
+              return (index, parseBotItemQuestion(from: raw))
+            }
+          }
+          var collected: [(Int, HudItemQuestion?)] = []
+          for await pair in group { collected.append(pair) }
+          return collected
+        }
+        for (index, question) in details {
+          if let question {
+            parsed[index].itemQuestion = question
+          }
+        }
+      }
+
+      allItems.append(contentsOf: parsed)
     }
-    return items
+    return allItems
   }
 
   private func loadAgents() async throws -> [HudAgent] {
@@ -76,18 +171,11 @@ nonisolated struct CLIClient: Sendable {
     return try decodeOrcaResult(AutomationsResult.self, from: data).automations
   }
 
-  private func loadSlots(settings: HudSettings) async throws -> [HudSlot] {
-    guard let command = settings.slotCommand?.trimmingCharacters(in: .whitespacesAndNewlines), !command.isEmpty else {
+  private func loadPendingQuestions() async -> [HudQuestion] {
+    guard let data = try? await runOrca(["orchestration", "inbox", "--pending-questions", "--full", "--json"]) else {
       return []
     }
-    let parts = splitCommand(command)
-    guard let executable = parts.first else { return [] }
-    let data = try await runProcess(
-      executable: executable,
-      args: Array(parts.dropFirst()),
-      cwd: settings.slotWorkingDir.map { URL(fileURLWithPath: NSString(string: $0).expandingTildeInPath) }
-    )
-    return try JSONDecoder().decode([HudSlot].self, from: data)
+    return parsePendingQuestions(from: data)
   }
 
   private func runOrca(_ args: [String]) async throws -> Data {
@@ -96,24 +184,53 @@ nonisolated struct CLIClient: Sendable {
 
   @concurrent
   private func runProcess(executable: String, args: [String], cwd: URL? = nil) async throws -> Data {
-    let process = Process()
-    let stdout = Pipe()
-    let stderr = Pipe()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-    process.arguments = [executable] + args
-    process.currentDirectoryURL = cwd
-    process.standardOutput = stdout
-    process.standardError = stderr
-    try process.run()
-    let output = stdout.fileHandleForReading.readDataToEndOfFile()
-    let errorOutput = stderr.fileHandleForReading.readDataToEndOfFile()
-    process.waitUntilExit()
-    guard process.terminationStatus == 0 else {
-      let message = String(decoding: errorOutput, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-      throw CLIError.commandFailed(message.isEmpty ? "\(executable) exited with status \(process.terminationStatus)" : String(message.prefix(240)))
-    }
-    return output
+    try runProcessSync(executable: executable, args: args, cwd: cwd)
   }
+}
+
+private nonisolated func runProcessSync(executable: String, args: [String], cwd: URL? = nil) throws -> Data {
+  let process = Process()
+  let stdout = Pipe()
+  let stderr = Pipe()
+  process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+  process.arguments = [executable] + args
+  process.currentDirectoryURL = cwd
+  process.standardOutput = stdout
+  process.standardError = stderr
+  try process.run()
+
+  // Drain stdout and stderr concurrently to avoid pipe deadlocks on large JSON outputs.
+  final class DataBox: @unchecked Sendable {
+    var data = Data()
+  }
+  let outBox = DataBox()
+  let errBox = DataBox()
+  let group = DispatchGroup()
+
+  group.enter()
+  DispatchQueue.global(qos: .userInitiated).async {
+    outBox.data = stdout.fileHandleForReading.readDataToEndOfFile()
+    group.leave()
+  }
+
+  group.enter()
+  DispatchQueue.global(qos: .userInitiated).async {
+    errBox.data = stderr.fileHandleForReading.readDataToEndOfFile()
+    group.leave()
+  }
+
+  process.waitUntilExit()
+  group.wait()
+
+  guard process.terminationStatus == 0 else {
+    let message = String(decoding: errBox.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    throw CLIError.commandFailed(
+      message.isEmpty
+        ? "\(executable) exited with status \(process.terminationStatus)"
+        : String(message.prefix(240))
+    )
+  }
+  return outBox.data
 }
 
 private nonisolated func splitCommand(_ command: String) -> [String] {
