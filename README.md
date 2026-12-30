@@ -14,13 +14,14 @@ Orchestrator HUD keeps live progress, stalled-work alerts, issue links, PR links
 
 ## What it does
 
-- **Always-visible status bar pill:** Displays live counts (`stalled · needs you · working · waiting · slots`) right in Orca's status bar, color-coded by urgency (red for stalled, amber for needs you, green for working). Click it or press `Cmd+Shift+O` (`Ctrl+Shift+O`) to open and refresh.
-- **Tasks control room:** Opens with a plain-English live verdict and a single calm metric strip, then groups tasks by attention (**Needs attention**, **Active**, and collapsible **Waiting**). Includes search, status filtering with one-click reset, issue and PR links, and **Jump** to the linked workspace or terminal.
-- **Agents view:** Lists active chat and terminal agents sorted by attention priority (`blocked`/`waiting` first, then `working`), with reconciled totals, branch, worktree stage comment, last assistant message preview, session token count (when reported by Orca), and **Open**.
-- **Stall detection & deduplicated alerts:** Automatically flags `in-progress` tasks with no matching active agent past your threshold, keeps them at the top of **Tasks** (and shows a compact stall banner on other tabs), and sends one deduplicated desktop notification per stall or new `Needs you` item (persisted in plugin storage so reloads do not re-spam).
+- **Always-visible status bar pill:** Displays live counts (`stalled · needs input · working · waiting · queued · scheduled · slots`) right in Orca's status bar, color-coded by urgency. Click it or press `Cmd+Shift+O` (`Ctrl+Shift+O`) to open and refresh.
+- **Tasks control room:** Groups work by **Needs attention**, **Active**, **Scheduled**, **Waiting**, **Queued**, and **Closed**. Includes search, status filtering with one-click reset, issue and PR links, **Jump** to the linked workspace or terminal, and **Open chat** for bot-item questions.
+- **Inline answers for worker questions:** Pending orchestration questions include the full question, any provided choices, and an answer composer. Answers are sent only on an explicit click with the HUD's own `plugin:orchestrator-hud` sender identity—never by polling or by borrowing another agent's mailbox. Bot-item quick replies without a supported owner-answer API use **Open chat** instead.
+- **Agents view:** Distinguishes **Working**, **Needs input**, **Waiting**, and **Scheduled** states, with branch, worktree stage comment, last assistant message preview, session token count (when reported by Orca), and **Open**.
+- **Stall detection & deduplicated alerts:** Automatically flags `in-progress` tasks with no matching active agent past your threshold, keeps them at the top of **Tasks** (and shows a compact stall banner on other tabs), and sends one deduplicated desktop notification per stall or new input request (persisted in plugin storage so reloads do not re-spam).
 - **Issue-tracker linking:** Auto-detects **Linear**, **Jira**, **GitHub**, and **GitLab** issue URLs on bot tasks, workspaces, and slots. Also supports an optional `issueUrlTemplate` setting (using `{key}`) to turn key-only tickets like `APP-42` into one-click links.
-- **Optional Slots tab:** Point `slotCommand` (for example `make status`) and `slotWorkingDir` at any command emitting JSON or a whitespace-aligned table to track slot usage, leases, reserved slots, and capacity against `maxSlots`.
-- **Schedules tab:** Lists scheduled and event-driven Orca automations with enabled/paused counts, schedule, and live relative next-run times.
+- **Optional Slots tab:** Point `slotCommand` (for example `make status JSON=1`) and `slotWorkingDir` at any command emitting JSON or a whitespace-aligned table to track slot usage, leases, reserved slots, and capacity against `maxSlots`. Compact slot labels show just the number when a numbered family and its base slot can be inferred.
+- **Watchers and Schedules tabs:** Separates GitHub/event-driven PR watchers from recurring and one-time schedules using real automation triggers. Watchers show event triggers and their `once.by` deadline; schedules show cron/one-shot timing and the next run.
 
 ## Installation
 
@@ -50,8 +51,8 @@ Configure under **Settings → Plugins → Orchestrator HUD**:
 | `pollIntervalSeconds` | `20` | Refresh interval in seconds (5–300) |
 | `stallThresholdMinutes` | `25` | Minutes without active progress before flagging a stall (5–240) |
 | `notifyOnStall` | `true` | Deduplicated desktop alert when an `in-progress` item stalls |
-| `notifyOnNeedsYou` | `true` | Deduplicated desktop alert for new `Needs you` items |
-| `slotCommand` | `""` | Optional command that outputs JSON or a status table for local slot pools |
+| `notifyOnNeedsYou` | `true` | Deduplicated desktop alert for new items and worker questions that need input |
+| `slotCommand` | `""` | Optional command that outputs JSON or a status table for local slot pools (for example `make status JSON=1`) |
 | `slotWorkingDir` | `""` | Optional working directory for `slotCommand` (supports leading `~/`) |
 | `maxSlots` | `0` | Optional capacity limit for the progress bar and status bar pill (`0` disables) |
 | `issueUrlTemplate` | `""` | Optional URL template (with `{key}`) to link detected issue keys like `APP-42` |
@@ -69,6 +70,8 @@ Your `slotCommand` can return either JSON (an array or `{ "slots": [...] }`):
   ]
 }
 ```
+
+Rows may identify a slot with `slot`, `name`, `project`, or `id`; `base: true` marks the slot as reserved. JSON is preferred because extra fields such as RAM and idle time do not affect holder/task parsing.
 
 or a whitespace-separated status table:
 

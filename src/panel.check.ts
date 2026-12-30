@@ -9,13 +9,17 @@ const emptySnapshot: HudSnapshot = {
     needsYou: 0,
     inProgress: 0,
     waiting: 0,
+    queued: 0,
+    scheduled: 0,
     working: 0,
     blockedAgents: 0,
+    agentsNeedingInput: 0,
     stalled: 0,
     slotsRunning: 0,
     maxSlots: 0
   },
   items: [],
+  questions: [],
   agents: [],
   slots: { configured: false, running: 0, held: 0, free: 0, maxSlots: 0, rows: [], error: null },
   automations: [],
@@ -29,8 +33,11 @@ const busySnapshot: HudSnapshot = {
     needsYou: 1,
     inProgress: 1,
     waiting: 1,
+    queued: 0,
+    scheduled: 0,
     working: 2,
     blockedAgents: 0,
+    agentsNeedingInput: 0,
     stalled: 0,
     slotsRunning: 3,
     maxSlots: 6
@@ -49,6 +56,9 @@ const busySnapshot: HudSnapshot = {
       issueUrl: 'https://linear.app/acme/issue/APP-12',
       dispatchIds: ['d-1'],
       automationIds: [],
+      questionIds: [],
+      scheduledFor: null,
+      chatId: null,
       workspaceId: 'ws-1',
       terminalId: 't-1',
       updatedAt: NOW - 4 * 60_000,
@@ -69,6 +79,9 @@ const busySnapshot: HudSnapshot = {
       issueUrl: 'https://linear.app/acme/issue/APP-14',
       dispatchIds: [],
       automationIds: [],
+      questionIds: [],
+      scheduledFor: null,
+      chatId: null,
       workspaceId: null,
       terminalId: null,
       updatedAt: NOW - 8 * 60_000,
@@ -89,6 +102,9 @@ const busySnapshot: HudSnapshot = {
       issueUrl: null,
       dispatchIds: [],
       automationIds: ['auto-1'],
+      questionIds: [],
+      scheduledFor: null,
+      chatId: null,
       workspaceId: null,
       terminalId: null,
       updatedAt: NOW - 15 * 60_000,
@@ -97,6 +113,7 @@ const busySnapshot: HudSnapshot = {
       stallReason: null
     }
   ],
+  questions: [],
   agents: [
     {
       id: 'a-1',
@@ -136,11 +153,14 @@ const busySnapshot: HudSnapshot = {
       id: 'auto-1',
       name: 'Weekday EOD digest',
       agent: 'claude',
+      kind: 'schedule',
+      trigger: null,
       schedule: '0 18 * * 1-5',
       timezone: 'Europe/Madrid',
       enabled: true,
       nextRunAt: NOW + 60 * 60_000,
-      lastRunAt: NOW - 24 * 60 * 60_000
+      lastRunAt: NOW - 24 * 60 * 60_000,
+      deadlineAt: null
     }
   ],
   warnings: [],
@@ -192,6 +212,29 @@ export default defineCheck({
     persisted: { plugin: { activeTab: 'slots' } },
     requests: {
       'hud.snapshot': () => busySnapshot,
+      'hud.refresh': () => busySnapshot
+    }
+  },
+  watchers: {
+    persisted: { plugin: { activeTab: 'watchers' } },
+    requests: {
+      'hud.snapshot': () => ({
+        ...busySnapshot,
+        automations: [
+          ...busySnapshot.automations,
+          {
+            ...busySnapshot.automations[0],
+            id: 'watch-1',
+            name: 'PR acme/api#45',
+            kind: 'watcher',
+            trigger: 'ci finished · review',
+            schedule: null,
+            nextRunAt: null,
+            lastRunAt: null,
+            deadlineAt: NOW + 2 * 60 * 60_000
+          }
+        ]
+      }),
       'hud.refresh': () => busySnapshot
     }
   },

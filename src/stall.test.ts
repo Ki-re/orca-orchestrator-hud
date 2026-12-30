@@ -19,6 +19,9 @@ function makeItem(overrides: Partial<HudItem> = {}): HudItem {
     issueUrl: null,
     dispatchIds: [],
     automationIds: [],
+    questionIds: [],
+    scheduledFor: null,
+    chatId: null,
     workspaceId: null,
     terminalId: null,
     updatedAt: NOW - 40 * MIN,
@@ -108,7 +111,7 @@ test('builds summary and formats status bar within length limits', () => {
   assert.ok(bar.text.length <= 64)
   assert.ok(bar.tooltip.length <= 256)
   assert.match(bar.text, /1 stalled/)
-  assert.match(bar.text, /1 needs you/)
+  assert.match(bar.text, /1 needs input/)
   assert.match(bar.text, /4\/9 slots/)
 })
 

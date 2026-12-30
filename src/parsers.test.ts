@@ -5,8 +5,10 @@ import {
   normalizeAgentState,
   normalizeItemStatus,
   parseAgentList,
+  parseAutomations,
   parseBotItems,
   parseBotList,
+  parsePendingQuestions,
   parseSlotOutput,
   parseWorktreePs,
   resolveIssueUrl
@@ -28,8 +30,10 @@ test('normalizes item statuses and agent states', () => {
   assert.equal(normalizeItemStatus('completed'), 'done')
   assert.equal(normalizeItemStatus('cancelled'), 'canceled')
   assert.equal(normalizeAgentState('running'), 'working')
-  assert.equal(normalizeAgentState('permission'), 'blocked')
+  assert.equal(normalizeAgentState('permission'), 'needs-input')
+  assert.equal(normalizeAgentState('blocked'), 'blocked')
   assert.equal(normalizeAgentState('waiting'), 'waiting')
+  assert.equal(normalizeAgentState('scheduled_for_later'), 'scheduled')
   assert.equal(normalizeAgentState('finished'), 'done')
 })
 
@@ -51,6 +55,19 @@ test('parses bot items with PR, dispatch, automation links, and comments', () =>
               'dispatch:ctx_abc123'
             ],
             comments: [{ text: 'PR opened and CI running', createdAt: 1700000000 }]
+          },
+          {
+            number: 13,
+            title: 'APP-43 Choose rollout mode',
+            status: 'needs_you',
+            wait: { text: 'Choose the rollout mode' },
+            question: { text: 'Use staged or full rollout?' },
+            chat: { id: 'chat-9' },
+            snoozedUntil: 1700000100000,
+            links: [
+              { kind: 'dispatch', ref: 'ctx_def456', latest: 'ctx_def_latest' },
+              { kind: 'automation', ref: 'auto-9' }
+            ]
           }
         ]
       }
@@ -58,7 +75,7 @@ test('parses bot items with PR, dispatch, automation links, and comments', () =>
     'Dispatcher'
   )
 
-  assert.equal(items.length, 1)
+  assert.equal(items.length, 2)
   assert.equal(items[0].id, '12')
   assert.equal(items[0].bot, 'Dispatcher')
   assert.equal(items[0].status, 'waiting')
@@ -72,6 +89,88 @@ test('parses bot items with PR, dispatch, automation links, and comments', () =>
   assert.deepEqual(items[0].automationIds, ['auto-7'])
   assert.equal(items[0].latestComment, 'PR opened and CI running')
   assert.equal(items[0].updatedAt, 1700000000 * 1000)
+  assert.equal(items[1].note, 'Choose the rollout mode')
+  assert.equal(items[1].chatId, 'chat-9')
+  assert.equal(items[1].scheduledFor, 1700000100000)
+  assert.deepEqual(items[1].dispatchIds, ['ctx_def456', 'ctx_def_latest'])
+  assert.deepEqual(items[1].automationIds, ['auto-9'])
+})
+
+test('separates PR watchers from recurring and one-time schedules', () => {
+  const automations = parseAutomations({
+    ok: true,
+    result: {
+      automations: [
+        {
+          id: 'watch-1',
+          name: 'PR acme/api#88',
+          agentId: 'antigravity',
+          enabled: true,
+          once: { by: 1700000300000 },
+          on: [
+            { source: 'github', event: 'ci_finished' },
+            { source: 'github', event: 'review' },
+            { source: 'github', event: 'pr_merged' },
+            { source: 'github', event: 'comment' }
+          ]
+        },
+        {
+          id: 'schedule-1',
+          name: 'Weekday sweep',
+          agentId: 'claude',
+          rrule: '30 9 * * 1-5',
+          enabled: true,
+          nextRunAt: 1700000200000
+        },
+        {
+          id: 'retry-1',
+          name: 'One-time retry',
+          agentId: 'claude',
+          once: { by: 1700000400000 },
+          enabled: false
+        }
+      ]
+    }
+  })
+  assert.equal(automations[0].kind, 'watcher')
+  assert.equal(automations[0].trigger, 'ci finished · review · pr merged +1')
+  assert.equal(automations[0].deadlineAt, 1700000300000)
+  assert.equal(automations[1].kind, 'schedule')
+  assert.equal(automations[1].schedule, '30 9 * * 1-5')
+  assert.equal(automations[2].kind, 'schedule')
+  assert.equal(automations[2].schedule, 'Once')
+  assert.equal(automations[2].deadlineAt, 1700000400000)
+})
+
+test('parses pending orchestration questions with reply metadata', () => {
+  const questions = parsePendingQuestions({
+    ok: true,
+    result: {
+      messages: [
+        {
+          id: 'msg-1',
+          type: 'question',
+          question_status: 'pending',
+          from_handle: 'dispatch:ctx_question',
+          to_handle: 'run:run_owner',
+          run_id: 'run_owner',
+          subject: 'Question',
+          body: 'Approve the rollout?',
+          payload: JSON.stringify({ taskId: 'task-1', dispatchId: 'ctx_question', options: ['Approve', 'Hold'] }),
+          created_at: '2026-01-01T00:00:00Z'
+        },
+        { id: 'msg-2', type: 'question', question_status: 'answered', body: 'Already answered' }
+      ]
+    }
+  })
+  assert.equal(questions.length, 1)
+  assert.equal(questions[0].id, 'msg-1')
+  assert.equal(questions[0].sender, 'ctx_question')
+  assert.equal(questions[0].runId, 'run_owner')
+  assert.equal(questions[0].taskId, 'task-1')
+  assert.equal(questions[0].dispatchId, 'ctx_question')
+  assert.deepEqual(questions[0].options, ['Approve', 'Hold'])
+  assert.equal(questions[0].createdAt, Date.parse('2026-01-01T00:00:00Z'))
 })
 
 test('parses worktree ps hints and agent list records', () => {
@@ -84,8 +183,9 @@ test('parses worktree ps hints and agent list records', () => {
           displayName: 'app-42',
           branch: 'dev/app-42',
           comment: 'Testing locally',
-          pr: { url: 'https://github.com/acme/api/pull/101' },
-          agents: [{ dispatchId: 'dispatch:ctx_abc123', lastSaid: 'Unit tests green' }]
+          linkedPR: { url: 'https://github.com/acme/api/pull/101' },
+          linkedLinearIssue: 'https://linear.app/acme/issue/APP-42/add-rate-limiter',
+          agents: [{ dispatchId: 'dispatch:ctx_abc123', prompt: 'Need approval', lastSaid: 'Unit tests green' }]
         }
       ]
     }
@@ -93,7 +193,9 @@ test('parses worktree ps hints and agent list records', () => {
   assert.equal(hints.length, 1)
   assert.equal(hints[0].comment, 'Testing locally')
   assert.equal(hints[0].prUrl, 'https://github.com/acme/api/pull/101')
+  assert.equal(hints[0].issueUrl, 'https://linear.app/acme/issue/APP-42/add-rate-limiter')
   assert.deepEqual(hints[0].dispatchIds, ['ctx_abc123'])
+  assert.equal(hints[0].lastAsked, 'Need approval')
   assert.equal(hints[0].lastSaid, 'Unit tests green')
 
   const agents = parseAgentList([
@@ -134,15 +236,20 @@ test('parses slot output from both JSON and table formats', () => {
   const fromJson = parseSlotOutput(
     JSON.stringify([
       { slot: 's1', state: 'up', owner: 'ci', branch: 'main' },
-      { project: 'dev-stack-2', state: 'down', owner: '', branch: '', ram_mb: 0 }
+      { project: 'dev-stack-2', state: 'down', owner: '', branch: '', ram_mb: 0, base: true }
     ]),
     4
   )
   assert.equal(fromJson.running, 1)
   assert.equal(fromJson.held, 1)
-  assert.equal(fromJson.free, 3)
+  assert.equal(fromJson.free, 2)
   assert.equal(fromJson.rows[0].task, 'main')
   assert.equal(fromJson.rows[1].slot, 'dev-stack-2')
+  assert.equal(fromJson.rows[1].reserved, true)
+
+  const ramTable = parseSlotOutput('stack  state  RAM  idle  holder\ndev-stack  running  2.5G  free  /tmp/dev', 9)
+  assert.match(ramTable.error ?? '', /JSON output/)
+  assert.equal(ramTable.running, 0)
 })
 
 test('extracts issue URLs, keys, and expands URL templates safely', () => {

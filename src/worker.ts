@@ -9,8 +9,10 @@ import {
 import {
   extractIssueKey,
   parseAgentList,
+  parseAutomations,
   parseBotItems,
   parseBotList,
+  parsePendingQuestions,
   parseSlotOutput,
   parseWorktreePs,
   resolveIssueUrl,
@@ -19,6 +21,7 @@ import {
 import type {
   HudAutomation,
   HudItem,
+  HudQuestion,
   HudSettings,
   HudSlotPool,
   HudSnapshot,
@@ -78,13 +81,17 @@ function emptySnapshot(now: number, settings: HudSettings): HudSnapshot {
       needsYou: 0,
       inProgress: 0,
       waiting: 0,
+      queued: 0,
+      scheduled: 0,
       working: 0,
       blockedAgents: 0,
+      agentsNeedingInput: 0,
       stalled: 0,
       slotsRunning: 0,
       maxSlots: settings.maxSlots
     },
     items: [],
+    questions: [],
     agents: [],
     slots: emptySlotPool(settings.maxSlots, Boolean(settings.slotCommand)),
     automations: [],
@@ -204,18 +211,56 @@ function mergeHints(
 }
 
 function stateSortRank(state: HudWorkspaceAgent['state']): number {
-  if (state === 'blocked' || state === 'waiting') return 0
-  if (state === 'working') return 1
-  if (state === 'done') return 2
-  return 3
+  if (state === 'blocked' || state === 'needs-input') return 0
+  if (state === 'waiting') return 1
+  if (state === 'working') return 2
+  if (state === 'scheduled') return 3
+  if (state === 'done') return 4
+  return 5
 }
 
 function itemSortRank(item: HudItem): number {
   if (item.stalled) return 0
-  if (item.status === 'needs-you') return 1
+  if (item.status === 'needs-you' || (item.questionIds ?? []).length > 0) return 1
   if (item.status === 'in-progress') return 2
-  if (item.status === 'waiting') return 3
-  return 4
+  if (item.status === 'waiting' && item.scheduledFor != null) return 3
+  if (item.status === 'waiting') return 4
+  return 5
+}
+
+function linkItemsAndQuestions(
+  items: HudItem[],
+  questions: HudQuestion[],
+  automations: HudAutomation[]
+): { items: HudItem[]; questions: HudQuestion[] } {
+  const automationById = new Map(automations.map((auto) => [auto.id, auto]))
+  const nextItems = items.map((item) => {
+    const runTimes = item.automationIds
+      .map((id) => automationById.get(id)?.nextRunAt)
+      .filter((at): at is number => typeof at === 'number')
+    return {
+      ...item,
+      questionIds: [...(item.questionIds ?? [])],
+      scheduledFor: runTimes.length > 0 ? Math.min(...runTimes) : item.scheduledFor
+    }
+  })
+  const nextQuestions = questions.map((question) => ({ ...question }))
+
+  for (const question of nextQuestions) {
+    let item = question.taskId ? nextItems.find((entry) => entry.id === question.taskId) : undefined
+    if (!item && question.dispatchId) {
+      item = nextItems.find((entry) => entry.dispatchIds.includes(question.dispatchId!))
+    }
+    if (!item) {
+      const issueKey = extractIssueKey(question.subject, question.body)
+      if (issueKey) item = nextItems.find((entry) => entry.issueKey === issueKey)
+    }
+    if (!item) continue
+    question.itemId = `${item.bot}:${item.id}`
+    if (!(item.questionIds ?? []).includes(question.id)) item.questionIds.push(question.id)
+  }
+
+  return { items: nextItems, questions: nextQuestions }
 }
 
 export type WorkerController = {
@@ -300,7 +345,7 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
           }
         }
       }
-      if (settings.notifyOnNeedsYou && item.status === 'needs-you') {
+      if (settings.notifyOnNeedsYou && (item.status === 'needs-you' || (item.questionIds ?? []).length > 0)) {
         const key = `needs-you:${item.bot}:${item.id}`
         activeKeys.add(key)
         if (!notifiedKeys.has(key)) {
@@ -309,13 +354,32 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
           if (orca.host.has('notifications.show')) {
             try {
               await orca.host.call('notifications.show', {
-                title: `Needs you: ${item.title}`,
+                title: `Needs input: ${item.title}`,
                 body: item.note ?? `Open ${item.bot} to answer this item.`
               })
             } catch {
               // Ignore desktop notification failures.
             }
           }
+        }
+      }
+    }
+
+    for (const question of next.questions) {
+      if (!settings.notifyOnNeedsYou || question.itemId) continue
+      const key = `question:${question.id}`
+      activeKeys.add(key)
+      if (notifiedKeys.has(key)) continue
+      notifiedKeys.add(key)
+      dirty = true
+      if (orca.host.has('notifications.show')) {
+        try {
+          await orca.host.call('notifications.show', {
+            title: `Needs input: ${question.subject}`,
+            body: question.body.slice(0, 180)
+          })
+        } catch {
+          // Ignore desktop notification failures.
         }
       }
     }
@@ -344,7 +408,7 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
       updatedAt: now(),
       items: sortedItems,
       agents: sortedAgents,
-      summary: buildSummary(sortedItems, sortedAgents, snapshot.slots),
+      summary: buildSummary(sortedItems, sortedAgents, snapshot.slots, snapshot.questions),
       settings: {
         botFilter: settings.botFilter,
         stallThresholdMinutes: settings.stallThresholdMinutes,
@@ -454,11 +518,14 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
           id: auto.id,
           name: auto.name,
           agent: auto.agent,
+          kind: 'schedule',
+          trigger: null,
           schedule: auto.schedule,
           timezone: auto.timezone,
           enabled: auto.enabled,
           nextRunAt: auto.nextRunAt,
-          lastRunAt: auto.lastRunAt
+          lastRunAt: auto.lastRunAt,
+          deadlineAt: null
         }))
       } catch {
         // Leave empty if unavailable.
@@ -486,9 +553,11 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
 
   async function loadCliData(warnings: string[]): Promise<{
     items: HudItem[]
+    questions: HudQuestion[]
     cliAgents: HudWorkspaceAgent[]
     hints: WorktreeHint[]
     slots: HudSlotPool
+    automations: HudAutomation[] | null
   }> {
     const items: HudItem[] = []
     const targetBots: string[] = []
@@ -499,20 +568,29 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
       if (botListRaw !== null) targetBots.push(...parseBotList(botListRaw))
     }
 
-    const [worktreeRaw, agentListRaw, slotPool] = await Promise.all([
+    const [worktreeRaw, agentListRaw, slotPool, automationsRaw, inboxRaw] = await Promise.all([
       runCliJson(['worktree', 'ps', '--limit', '40', '--json'], warnings, 'worktree ps'),
       runCliJson(['agent', 'list', '--json'], warnings, 'agent list'),
-      loadSlots(warnings)
+      loadSlots(warnings),
+      runCliJson(['automations', 'list', '--json'], warnings, 'automations list'),
+      runCliJson(['orchestration', 'inbox', '--pending-questions', '--full', '--json'], warnings, 'pending questions')
     ])
 
     for (const botName of targetBots) {
-      const raw = await runCliJson(['bot', 'item', 'list', '--bot', botName, '--json'], warnings, `items (${botName})`)
+      const raw = await runCliJson(['bot', 'item', 'list', '--bot', botName, '--limit', '100', '--json'], warnings, `items (${botName})`)
       if (raw !== null) items.push(...parseBotItems(raw, botName))
     }
 
     const hints = worktreeRaw ? parseWorktreePs(worktreeRaw) : []
     const cliAgents = agentListRaw ? parseAgentList(agentListRaw) : []
-    return { items, cliAgents, hints, slots: slotPool }
+    return {
+      items,
+      questions: inboxRaw ? parsePendingQuestions(inboxRaw) : [],
+      cliAgents,
+      hints,
+      slots: slotPool,
+      automations: automationsRaw ? parseAutomations(automationsRaw) : null
+    }
   }
 
   async function loadSlots(warnings: string[]): Promise<HudSlotPool> {
@@ -577,6 +655,8 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
       hostData.tokensBySession,
       settings.issueUrlTemplate
     )
+    const automations = cliData.automations ?? hostData.automations
+    const linked = linkItemsAndQuestions(hintMerged.items, cliData.questions, automations)
 
     const enrichedSlots: HudSlotPool = {
       ...cliData.slots,
@@ -616,7 +696,7 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
     }
 
     const detected = applyStallDetection(
-      hintMerged.items,
+      linked.items,
       hintMerged.agents,
       settings.stallThresholdMinutes,
       now()
@@ -630,11 +710,12 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
 
     const next: HudSnapshot = {
       updatedAt: now(),
-      summary: buildSummary(sortedItems, sortedAgents, enrichedSlots),
+      summary: buildSummary(sortedItems, sortedAgents, enrichedSlots, linked.questions),
       items: sortedItems,
+      questions: [...linked.questions].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)),
       agents: sortedAgents,
       slots: enrichedSlots,
-      automations: hostData.automations,
+      automations,
       warnings,
       settings: {
         botFilter: settings.botFilter,
@@ -676,6 +757,37 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
   // Register panel handlers.
   disposables.push(orca.panels.handle('hud.snapshot', async () => snapshot))
   disposables.push(orca.panels.handle('hud.refresh', async () => refresh()))
+  disposables.push(
+    orca.panels.handle('hud.answer', async ({ questionId, body, runId }) => {
+      const answer = body.trim()
+      if (!answer) return { ok: false, reason: 'Write an answer before sending.' }
+      const question = snapshot.questions.find((entry) => entry.id === questionId)
+      if (!question) return { ok: false, reason: 'This question is no longer pending. Refresh and try again.' }
+      const args = ['orchestration', 'reply', '--id', questionId, '--body', answer]
+      const targetRun = question.runId ?? runId
+      if (targetRun) args.push('--run', targetRun)
+      args.push('--from', 'plugin:orchestrator-hud', '--json')
+      const res = await runner(cliPath, args, { timeoutMs: 15_000 })
+      if (!res.ok) return { ok: false, reason: res.error ?? 'Could not deliver the answer.' }
+      const parsed = parseJsonSafe(res.stdout)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && (parsed as { ok?: boolean }).ok === false) {
+        const error = (parsed as { error?: { message?: string } }).error
+        return { ok: false, reason: error?.message ?? 'Orca rejected the answer.' }
+      }
+      await refresh()
+      return { ok: true }
+    })
+  )
+  disposables.push(
+    orca.panels.handle('hud.openChat', async ({ bot, chatId }) => {
+      if (!bot.trim() || !chatId.trim()) return { ok: false, reason: 'No owning chat is available for this item.' }
+      const res = await runner(cliPath, ['bot', 'chats', 'open', chatId, '--bot', bot, '--focus', '--json'], {
+        timeoutMs: 10_000
+      })
+      if (!res.ok) return { ok: false, reason: res.error ?? 'Could not open the owning chat.' }
+      return { ok: true }
+    })
+  )
   disposables.push(
     orca.panels.handle('hud.focus', async ({ workspaceId, terminalId }) => {
       if (terminalId && orca.host.has('terminal.focus')) {

@@ -1,5 +1,6 @@
 import type {
   HudItem,
+  HudQuestion,
   HudSlotPool,
   HudSummary,
   HudWorkspaceAgent
@@ -30,6 +31,10 @@ function itemMatchesAgent(item: HudItem, agent: HudWorkspaceAgent): boolean {
   return false
 }
 
+function needsInput(item: HudItem): boolean {
+  return item.status === 'needs-you' || (item.questionIds ?? []).length > 0
+}
+
 export function applyStallDetection(
   items: readonly HudItem[],
   agents: readonly HudWorkspaceAgent[],
@@ -42,7 +47,8 @@ export function applyStallDetection(
     const elapsedMs = Math.max(0, now - agent.stateStartedAt)
     const elapsedMin = Math.floor(elapsedMs / 60_000)
     const stalled =
-      (agent.state === 'blocked' || agent.state === 'waiting') && elapsedMs >= thresholdMs
+      (agent.state === 'blocked' || agent.state === 'needs-input' || agent.state === 'waiting') &&
+      elapsedMs >= thresholdMs
     return {
       ...agent,
       stalled,
@@ -51,7 +57,7 @@ export function applyStallDetection(
   })
 
   const nextItems = items.map((item) => {
-    if (item.status !== 'in-progress') {
+    if (item.status !== 'in-progress' || needsInput(item)) {
       return { ...item, stalled: false, stallMinutes: 0, stallReason: null }
     }
     const matching = nextAgents.filter((agent) => itemMatchesAgent(item, agent))
@@ -92,22 +98,38 @@ export function applyStallDetection(
 export function buildSummary(
   items: readonly HudItem[],
   agents: readonly HudWorkspaceAgent[],
-  slots: HudSlotPool
+  slots: HudSlotPool,
+  questions: readonly HudQuestion[] = []
 ): HudSummary {
-  const needsYou = items.filter((item) => item.status === 'needs-you').length
-  const inProgress = items.filter((item) => item.status === 'in-progress').length
-  const waiting = items.filter((item) => item.status === 'waiting').length
+  const inputItems = items.filter(needsInput)
+  const unlinkedQuestions = questions.filter((question) => !question.itemId)
+  const inputAgents = agents.filter((agent) => agent.state === 'blocked' || agent.state === 'needs-input')
+  const unmatchedInputAgents = inputAgents.filter(
+    (agent) => !inputItems.some((item) => itemMatchesAgent(item, agent))
+  )
+  const needsYou = inputItems.length + unlinkedQuestions.length + unmatchedInputAgents.length
+  const inProgress = items.filter((item) => item.status === 'in-progress' && !needsInput(item)).length
+  const waiting = items.filter((item) => item.status === 'waiting' && item.scheduledFor == null).length
+  const queued = items.filter((item) => item.status === 'planned').length
+  const scheduledItems = items.filter((item) => item.status === 'waiting' && item.scheduledFor != null)
+  const unmatchedScheduledAgents = agents.filter(
+    (agent) => agent.state === 'scheduled' && !scheduledItems.some((item) => itemMatchesAgent(item, agent))
+  )
+  const scheduled = scheduledItems.length + unmatchedScheduledAgents.length
   const stalledItems = items.filter((item) => item.stalled).length
   const working = agents.filter((agent) => agent.state === 'working').length
   const blockedAgents = agents.filter(
-    (agent) => agent.state === 'blocked' || agent.state === 'waiting'
+    (agent) => agent.state === 'blocked' || agent.state === 'needs-input' || agent.state === 'waiting'
   ).length
   return {
     needsYou,
     inProgress,
     waiting,
+    queued,
+    scheduled,
     working,
     blockedAgents,
+    agentsNeedingInput: inputAgents.length,
     stalled: stalledItems,
     slotsRunning: slots.running,
     maxSlots: slots.maxSlots
@@ -117,9 +139,11 @@ export function buildSummary(
 export function formatStatusBar(summary: HudSummary): StatusBarView {
   const parts: string[] = []
   if (summary.stalled > 0) parts.push(`${summary.stalled} stalled`)
-  if (summary.needsYou > 0) parts.push(`${summary.needsYou} needs you`)
+  if (summary.needsYou > 0) parts.push(`${summary.needsYou} needs input`)
   if (summary.working > 0) parts.push(`${summary.working} working`)
   if (summary.waiting > 0) parts.push(`${summary.waiting} waiting`)
+  if (summary.queued > 0) parts.push(`${summary.queued} queued`)
+  if (summary.scheduled > 0) parts.push(`${summary.scheduled} scheduled`)
   if (summary.maxSlots > 0) {
     parts.push(`${summary.slotsRunning}/${summary.maxSlots} slots`)
   } else if (summary.slotsRunning > 0) {
@@ -134,8 +158,9 @@ export function formatStatusBar(summary: HudSummary): StatusBarView {
 
   const tooltipLines = [
     'Orchestrator HUD — click to open',
-    `Needs you: ${summary.needsYou} · In progress: ${summary.inProgress} · Waiting: ${summary.waiting}`,
-    `Active agents: ${summary.working} working · ${summary.blockedAgents} waiting on input · ${summary.stalled} stalled`
+    `Needs input: ${summary.needsYou} · In progress: ${summary.inProgress} · Waiting: ${summary.waiting}`,
+    `Queued: ${summary.queued} · Scheduled: ${summary.scheduled}`,
+    `Active agents: ${summary.working} working · ${summary.agentsNeedingInput} need input · ${summary.stalled} stalled`
   ]
   if (summary.maxSlots > 0 || summary.slotsRunning > 0) {
     const slotText =
@@ -172,10 +197,20 @@ export function formatVerdict(summary: HudSummary, items: readonly HudItem[]): s
   if (summary.working > 0) {
     const noun = summary.working === 1 ? 'agent' : 'agents'
     const base = `Active · ${summary.working} ${noun} running`
-    return summary.waiting > 0 ? `${base} · ${summary.waiting} waiting on review` : base
+    const waiting = summary.waiting > 0 ? ` · ${summary.waiting} waiting on review` : ''
+    const scheduled = summary.scheduled > 0 ? ` · ${summary.scheduled} scheduled` : ''
+    return `${base}${waiting}${scheduled}`
+  }
+  if (summary.scheduled > 0) {
+    const noun = summary.scheduled === 1 ? 'item' : 'items'
+    return `Scheduled · ${summary.scheduled} ${noun} waiting for a later time`
   }
   if (summary.waiting > 0) {
     return `Quiet · ${summary.waiting} waiting on review or external`
+  }
+  if (summary.queued > 0) {
+    const noun = summary.queued === 1 ? 'task' : 'tasks'
+    return `Queued · ${summary.queued} ${noun} ready to start`
   }
   return 'All clear · no open work'
 }

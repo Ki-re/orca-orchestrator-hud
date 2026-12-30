@@ -1,5 +1,6 @@
 export type ItemStatus = 'needs-you' | 'in-progress' | 'waiting' | 'planned' | 'done' | 'canceled'
-export type AgentState = 'working' | 'blocked' | 'waiting' | 'done' | 'idle'
+export type AgentState = 'working' | 'blocked' | 'needs-input' | 'waiting' | 'scheduled' | 'done' | 'idle'
+export type AutomationKind = 'schedule' | 'watcher'
 
 export type HudItem = {
   id: string
@@ -14,12 +15,28 @@ export type HudItem = {
   issueUrl: string | null
   dispatchIds: string[]
   automationIds: string[]
+  questionIds: string[]
+  scheduledFor: number | null
+  chatId: string | null
   workspaceId: string | null
   terminalId: string | null
   updatedAt: number | null
   stalled: boolean
   stallMinutes: number
   stallReason: string | null
+}
+
+export type HudQuestion = {
+  id: string
+  sender: string
+  subject: string
+  body: string
+  options: string[]
+  runId: string | null
+  taskId: string | null
+  dispatchId: string | null
+  itemId: string | null
+  createdAt: number | null
 }
 
 export type HudWorkspaceAgent = {
@@ -69,19 +86,25 @@ export type HudAutomation = {
   id: string
   name: string
   agent: string
+  kind: AutomationKind
+  trigger: string | null
   schedule: string | null
   timezone: string
   enabled: boolean
   nextRunAt: number | null
   lastRunAt: number | null
+  deadlineAt: number | null
 }
 
 export type HudSummary = {
   needsYou: number
   inProgress: number
   waiting: number
+  queued: number
+  scheduled: number
   working: number
   blockedAgents: number
+  agentsNeedingInput: number
   stalled: number
   slotsRunning: number
   maxSlots: number
@@ -103,6 +126,7 @@ export type HudSnapshot = {
   updatedAt: number
   summary: HudSummary
   items: HudItem[]
+  questions: HudQuestion[]
   agents: HudWorkspaceAgent[]
   slots: HudSlotPool
   automations: HudAutomation[]
@@ -116,6 +140,14 @@ declare module 'orca' {
     'hud.refresh': { output: HudSnapshot }
     'hud.focus': {
       input: { workspaceId?: string; terminalId?: string }
+      output: { ok: boolean; reason?: string }
+    }
+    'hud.answer': {
+      input: { questionId: string; body: string; runId?: string }
+      output: { ok: boolean; reason?: string }
+    }
+    'hud.openChat': {
+      input: { bot: string; chatId: string }
       output: { ok: boolean; reason?: string }
     }
   }

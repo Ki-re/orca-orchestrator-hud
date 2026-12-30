@@ -52,6 +52,7 @@ test('controller merges bot items, slots, stall notifications, and live agent ev
   const notifyCalls: unknown[] = []
   const focusCalls: unknown[] = []
   const slotCalls: Array<{ cwd?: string; timeoutMs?: number }> = []
+  const replyCalls: Array<{ file: string; args: readonly string[] }> = []
   const storage = new Map<string, unknown>()
   const requestHandlers = new Map<string, (input: unknown, ctx: unknown) => Promise<unknown>>()
   const eventHandlers = new Map<string, (payload: unknown) => void>()
@@ -180,6 +181,44 @@ test('controller merges bot items, slots, stall notifications, and live agent ev
       })
     },
     'agent list': { ok: true, stdout: JSON.stringify({ ok: true, result: [] }) },
+    'automations list': {
+      ok: true,
+      stdout: JSON.stringify({
+        ok: true,
+        result: {
+          automations: [
+            { id: 'auto-1', name: 'Weekday sweep', agentId: 'claude', rrule: '30 9 * * 1-5', enabled: true, nextRunAt: NOW + 60 * MIN },
+            { id: 'watch-1', name: 'PR acme/app#42', agentId: 'antigravity', enabled: true, once: { by: NOW + 2 * 60 * MIN }, on: [{ source: 'github', event: 'ci_finished' }] }
+          ]
+        }
+      })
+    },
+    'orchestration inbox': {
+      ok: true,
+      stdout: JSON.stringify({
+        ok: true,
+        result: {
+          messages: [
+            {
+              id: 'msg-1',
+              type: 'question',
+              question_status: 'pending',
+              from_handle: 'dispatch:d-2',
+              to_handle: 'run:run-1',
+              run_id: 'run-1',
+              subject: 'Question',
+              body: 'Approve APP-2?',
+              payload: JSON.stringify({ taskId: 'task-2', dispatchId: 'd-2', options: ['Approve'] }),
+              created_at: '2023-11-14T22:13:20Z'
+            }
+          ]
+        }
+      })
+    },
+    'orchestration reply': {
+      ok: true,
+      stdout: JSON.stringify({ ok: true, result: { message: { id: 'msg-1' } } })
+    },
     'slots-cli status': {
       ok: true,
       stdout: 'SLOT  STATUS   HOLDER  TASK\ns1    running  alice   APP-1\ns2    stopped  -       -'
@@ -187,6 +226,7 @@ test('controller merges bot items, slots, stall notifications, and live agent ev
   })
   const runner: CommandRunner = async (file, args, options) => {
     if (file === 'slots-cli') slotCalls.push({ cwd: options?.cwd, timeoutMs: options?.timeoutMs })
+    if (args[0] === 'orchestration' && args[1] === 'reply') replyCalls.push({ file, args })
     return baseRunner(file, args, options)
   }
 
@@ -208,7 +248,23 @@ test('controller merges bot items, slots, stall notifications, and live agent ev
   assert.equal(first.slots.rows[0].issueKey, 'APP-1')
   assert.equal(first.slots.rows[0].issueUrl, 'https://linear.app/acme/issue/APP-1')
   assert.deepEqual(slotCalls, [{ cwd: '/tmp/slots', timeoutMs: 30_000 }])
+  assert.equal(first.questions[0].itemId, 'Coordinator:2')
+  assert.deepEqual(first.items[1].questionIds, ['msg-1'])
+  assert.equal(first.automations[0].kind, 'schedule')
+  assert.equal(first.automations[1].kind, 'watcher')
+  assert.equal(first.automations[1].deadlineAt, NOW + 2 * 60 * MIN)
   assert.equal(notifyCalls.length, 2)
+
+  const answerHandler = requestHandlers.get('hud.answer')
+  assert.ok(answerHandler)
+  const answerRes = await answerHandler!({ questionId: 'msg-1', body: 'Approve', runId: 'run-1' }, {})
+  assert.deepEqual(answerRes, { ok: true })
+  assert.deepEqual(replyCalls, [
+    {
+      file: 'orca-test',
+      args: ['orchestration', 'reply', '--id', 'msg-1', '--body', 'Approve', '--run', 'run-1', '--from', 'plugin:orchestrator-hud', '--json']
+    }
+  ])
 
   // Second refresh must deduplicate existing stall/needs-you alerts.
   await controller.refresh()

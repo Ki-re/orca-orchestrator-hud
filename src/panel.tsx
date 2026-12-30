@@ -27,12 +27,13 @@ import {
   Table,
   Tabs,
   Text,
+  Textarea,
   type PanelContext,
   type TableColumn,
   type TableRow,
   type Tone
 } from 'orca'
-import type { HudItem, HudSnapshot, HudWorkspaceAgent } from './protocol'
+import type { HudAutomation, HudItem, HudQuestion, HudSnapshot, HudWorkspaceAgent } from './protocol'
 import { formatVerdict } from './stall'
 
 const snapshotAtom = atom<HudSnapshot | null>(null)
@@ -41,48 +42,92 @@ const errorAtom = atom<string | null>(null)
 const activeTabAtom = atom('activeTab', 'items', { persist: 'plugin' })
 const searchAtom = atom('searchQuery', '', { persist: 'plugin' })
 const statusFilterAtom = atom('statusFilter', 'all', { persist: 'plugin' })
+const answerDraftsAtom = atom<Record<string, string>>({})
+const answeringAtom = atom<string | null>(null)
 
 const filteredItemsAtom = derived(() => {
   const snap = read(snapshotAtom)
   if (!snap) return []
   const query = read(searchAtom).trim().toLowerCase()
   const status = read(statusFilterAtom)
+  const questionsById = new Map((snap.questions ?? []).map((question) => [question.id, question]))
   return snap.items.filter((item) => {
-    if (status === 'attention' && !item.stalled && item.status !== 'needs-you') return false
+    const needsInput = item.status === 'needs-you' || (item.questionIds ?? []).length > 0
+    if (status === 'attention' && !item.stalled && !needsInput) return false
     if (status === 'stalled' && !item.stalled) return false
-    if (status !== 'all' && status !== 'attention' && status !== 'stalled' && item.status !== status) {
+    if (status === 'needs-you' && !needsInput) return false
+    if (status === 'scheduled' && item.scheduledFor == null) return false
+    if (!['all', 'attention', 'stalled', 'needs-you', 'scheduled'].includes(status) && item.status !== status) {
       return false
     }
     if (!query) return true
-    const hay = [item.title, item.bot, item.note ?? '', item.latestComment ?? '', item.id]
+    const questionText = (item.questionIds ?? []).map((id) => questionsById.get(id)?.body ?? '').join(' ')
+    const hay = [item.title, item.bot, item.note ?? '', item.latestComment ?? '', item.id, questionText]
       .join(' ')
       .toLowerCase()
     return hay.includes(query)
   })
 })
 
+function needsInput(item: HudItem): boolean {
+  return item.status === 'needs-you' || (item.questionIds ?? []).length > 0
+}
+
+function isScheduled(item: HudItem): boolean {
+  return item.status === 'waiting' && item.scheduledFor != null
+}
+
 function itemTone(item: HudItem): Tone {
   if (item.stalled) return 'danger'
-  if (item.status === 'needs-you') return 'warning'
+  if (needsInput(item)) return 'warning'
+  if (isScheduled(item)) return 'accent'
   if (item.status === 'in-progress') return 'success'
   return 'neutral'
 }
 
 function itemLabel(item: HudItem): string {
   if (item.stalled) return `Stalled ${item.stallMinutes}m`
-  if (item.status === 'needs-you') return 'Needs you'
+  if (needsInput(item)) return 'Needs input'
+  if (isScheduled(item)) return 'Scheduled'
   if (item.status === 'in-progress') return 'In progress'
   if (item.status === 'waiting') return 'Waiting'
   if (item.status === 'done') return 'Done'
   if (item.status === 'canceled') return 'Canceled'
-  return 'Planned'
+  return 'Queued'
 }
 
 function agentTone(agent: HudWorkspaceAgent): Tone {
-  if (agent.stalled || agent.state === 'blocked') return 'danger'
-  if (agent.state === 'waiting') return 'warning'
+  if (agent.stalled) return 'danger'
+  if (agent.state === 'blocked' || agent.state === 'needs-input' || agent.state === 'waiting') return 'warning'
+  if (agent.state === 'scheduled') return 'accent'
   if (agent.state === 'working') return 'success'
   return 'neutral'
+}
+
+function agentLabel(agent: HudWorkspaceAgent): string {
+  if (agent.stalled) return `Stalled ${agent.stallMinutes}m`
+  if (agent.state === 'blocked' || agent.state === 'needs-input') return 'Needs input'
+  if (agent.state === 'waiting') return 'Waiting'
+  if (agent.state === 'scheduled') return 'Scheduled'
+  if (agent.state === 'working') return 'Working'
+  if (agent.state === 'done') return 'Done'
+  return 'Idle'
+}
+
+function slotDisplayNames(labels: readonly string[]): Map<string, string> {
+  const result = new Map<string, string>()
+  for (const label of labels) {
+    const suffix = label.match(/(\d+)$/)
+    if (suffix) result.set(label, String(Number(suffix[1])))
+  }
+  for (const label of labels) {
+    if (result.has(label)) continue
+    const isBase = labels.some(
+      (other) => other !== label && /(\d+)$/.test(other) && (other.startsWith(`${label}-`) || other.startsWith(`${label}_`))
+    )
+    result.set(label, isBase ? '1' : label)
+  }
+  return result
 }
 
 function formatTokens(tokens: number | null): string | null {
@@ -120,12 +165,45 @@ async function focusTarget(workspaceId: string | null, terminalId: string | null
   }
 }
 
+async function openChatSafe(bot: string, chatId: string): Promise<void> {
+  try {
+    const res = await plugin.request('hud.openChat', { bot, chatId })
+    if (!res.ok && res.reason) set(errorAtom, res.reason)
+  } catch (err) {
+    set(errorAtom, err instanceof Error ? err.message : String(err))
+  }
+}
+
 async function openExternalSafe(url: string): Promise<void> {
   if (!/^https?:\/\//i.test(url)) return
   try {
     await shell.openExternal(url)
   } catch (err) {
     set(errorAtom, err instanceof Error ? err.message : String(err))
+  }
+}
+
+async function answerQuestion(question: HudQuestion, body: string): Promise<void> {
+  const answer = body.trim()
+  if (!answer) return
+  set(answeringAtom, question.id)
+  set(errorAtom, null)
+  try {
+    const res = await plugin.request('hud.answer', {
+      questionId: question.id,
+      body: answer,
+      runId: question.runId ?? undefined
+    })
+    if (!res.ok) {
+      set(errorAtom, res.reason ?? 'Could not deliver the answer.')
+      return
+    }
+    set(answerDraftsAtom, { ...read(answerDraftsAtom), [question.id]: '' })
+    await loadSnapshot(true)
+  } catch (err) {
+    set(errorAtom, err instanceof Error ? err.message : String(err))
+  } finally {
+    set(answeringAtom, null)
   }
 }
 
@@ -158,7 +236,7 @@ function SummaryStrip({ snap }: { snap: HudSnapshot }) {
       <Grid columns={4} gap="sm">
         <Stack gap="none">
           <Text size="xs" muted>
-            Needs you
+            Needs input
           </Text>
           <Text
             size="md"
@@ -218,10 +296,82 @@ function SummaryStrip({ snap }: { snap: HudSnapshot }) {
   )
 }
 
-function TaskRow({ item }: { item: HudItem }) {
+function AnswerBox({ question }: { question: HudQuestion }) {
+  const drafts = read(answerDraftsAtom)
+  const answering = read(answeringAtom)
+  const draft = drafts[question.id] ?? ''
+  const sending = answering === question.id
+  return (
+    <Stack gap="xs">
+      {question.options.length > 0 ? (
+        <Row gap="xs" wrap>
+          {question.options.map((option) => (
+            <Button
+              key={option}
+              size="xs"
+              variant="outline"
+              disabled={sending}
+              onPress={() => answerQuestion(question, option)}
+            >
+              {option}
+            </Button>
+          ))}
+        </Row>
+      ) : null}
+      <Textarea
+        label={`Answer ${question.sender}`}
+        labelHidden
+        rows={3}
+        maxLength={4000}
+        value={draft}
+        placeholder="Write an answer…"
+        disabled={sending}
+        onChange={(value) => set(answerDraftsAtom, { ...read(answerDraftsAtom), [question.id]: value })}
+        onSubmit={(value) => answerQuestion(question, value)}
+      />
+      <Row justify="end" align="center" gap="xs">
+        {sending ? (
+          <Text size="xs" muted>
+            Sending…
+          </Text>
+        ) : null}
+        <Button
+          size="xs"
+          disabled={sending || draft.trim().length === 0}
+          onPress={() => answerQuestion(question, draft)}
+        >
+          Send answer
+        </Button>
+      </Row>
+    </Stack>
+  )
+}
+
+function QuestionDetails({ question }: { question: HudQuestion }) {
+  return (
+    <Stack gap="xs">
+      <Row justify="between" align="center" gap="xs">
+        <Text size="xs" weight="medium">
+          {question.subject}
+        </Text>
+        {question.createdAt ? <RelativeTime at={question.createdAt} format="short" muted /> : null}
+      </Row>
+      <Text size="xs" muted>
+        {question.body}
+      </Text>
+      <Text size="xs" muted>
+        {question.sender}
+      </Text>
+      <AnswerBox question={question} />
+    </Stack>
+  )
+}
+
+function TaskRow({ item, questions = [] }: { item: HudItem; questions?: HudQuestion[] }) {
   const firstPr = item.prUrls[0]
   const detail = item.stallReason ?? item.note ?? item.latestComment
   const canJump = Boolean(item.workspaceId || item.terminalId)
+  const canOpenChat = Boolean(item.chatId)
   return (
     <Stack gap="xs">
       <Row justify="between" align="center" gap="xs">
@@ -230,7 +380,11 @@ function TaskRow({ item }: { item: HudItem }) {
           <Text size="xs" muted>
             {item.bot}
           </Text>
-          {item.updatedAt ? <RelativeTime at={item.updatedAt} format="short" muted /> : null}
+          {item.scheduledFor ? (
+            <RelativeTime at={item.scheduledFor} format="short" muted />
+          ) : item.updatedAt ? (
+            <RelativeTime at={item.updatedAt} format="short" muted />
+          ) : null}
         </Row>
       </Row>
       <Text size="sm" weight="medium">
@@ -241,7 +395,7 @@ function TaskRow({ item }: { item: HudItem }) {
           {detail}
         </Text>
       ) : null}
-      {item.issueUrl || firstPr || canJump ? (
+      {item.issueUrl || firstPr || canJump || canOpenChat ? (
         <Row gap="xs" wrap>
           {item.issueUrl ? (
             <Button
@@ -263,6 +417,16 @@ function TaskRow({ item }: { item: HudItem }) {
               PR
             </Button>
           ) : null}
+          {canOpenChat ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              icon="terminal"
+              onPress={() => openChatSafe(item.bot, item.chatId!)}
+            >
+              Open chat
+            </Button>
+          ) : null}
           {canJump ? (
             <Button
               size="xs"
@@ -275,17 +439,36 @@ function TaskRow({ item }: { item: HudItem }) {
           ) : null}
         </Row>
       ) : null}
+      {questions.map((question) => (
+        <Stack key={question.id} gap="xs">
+          <Separator />
+          <QuestionDetails question={question} />
+        </Stack>
+      ))}
     </Stack>
   )
 }
 
-function DividedTaskGroup({ items }: { items: HudItem[] }) {
+function DividedTaskGroup({ items, questionsByItem }: { items: HudItem[]; questionsByItem?: Map<string, HudQuestion[]> }) {
   return (
     <Box border radius="md" paddingX="sm" paddingY="xs" background="card" gap="xs">
       {items.map((item, idx) => (
         <Stack key={`${item.bot}:${item.id}`} gap="xs">
           {idx > 0 ? <Separator /> : null}
-          <TaskRow item={item} />
+          <TaskRow item={item} questions={questionsByItem?.get(`${item.bot}:${item.id}`) ?? []} />
+        </Stack>
+      ))}
+    </Box>
+  )
+}
+
+function QuestionGroup({ questions }: { questions: HudQuestion[] }) {
+  return (
+    <Box border radius="md" paddingX="sm" paddingY="xs" background="card" gap="xs">
+      {questions.map((question, idx) => (
+        <Stack key={question.id} gap="xs">
+          {idx > 0 ? <Separator /> : null}
+          <QuestionDetails question={question} />
         </Stack>
       ))}
     </Box>
@@ -297,12 +480,30 @@ function TasksTab({ snap }: { snap: HudSnapshot }) {
   const status = read(statusFilterAtom)
   const filtered = read(filteredItemsAtom)
   const isFiltered = query.trim().length > 0 || status !== 'all'
+  const normalizedQuery = query.trim().toLowerCase()
 
-  const attention = filtered.filter((item) => item.stalled || item.status === 'needs-you')
-  const active = filtered.filter((item) => !item.stalled && item.status === 'in-progress')
-  const waiting = filtered.filter(
-    (item) => !item.stalled && item.status !== 'needs-you' && item.status !== 'in-progress'
+  const questionsByItem = new Map<string, HudQuestion[]>()
+  for (const question of (snap.questions ?? [])) {
+    if (!question.itemId) continue
+    questionsByItem.set(question.itemId, [...(questionsByItem.get(question.itemId) ?? []), question])
+  }
+  const visibleQuestions = (snap.questions ?? []).filter((question) => {
+    if (question.itemId) return false
+    if (status !== 'all' && status !== 'attention' && status !== 'needs-you') return false
+    if (!normalizedQuery) return true
+    return `${question.subject} ${question.body} ${question.sender}`.toLowerCase().includes(normalizedQuery)
+  })
+
+  const attention = filtered.filter((item) => item.stalled || needsInput(item))
+  const active = filtered.filter((item) => !item.stalled && !needsInput(item) && item.status === 'in-progress')
+  const scheduled = filtered.filter(
+    (item) => !item.stalled && !needsInput(item) && item.status === 'waiting' && item.scheduledFor != null
   )
+  const waiting = filtered.filter(
+    (item) => !item.stalled && !needsInput(item) && item.status === 'waiting' && item.scheduledFor == null
+  )
+  const queued = filtered.filter((item) => !item.stalled && !needsInput(item) && item.status === 'planned')
+  const closed = filtered.filter((item) => item.status === 'done' || item.status === 'canceled')
 
   return (
     <Stack gap="sm">
@@ -312,7 +513,7 @@ function TasksTab({ snap }: { snap: HudSnapshot }) {
             label="Filter tasks"
             labelHidden
             type="search"
-            placeholder="Search tasks, bots, or notes"
+            placeholder="Search tasks, bots, notes, or questions"
             value={query}
             onChange={(value) => set(searchAtom, value)}
           />
@@ -325,40 +526,53 @@ function TasksTab({ snap }: { snap: HudSnapshot }) {
             { value: 'all', label: 'All' },
             { value: 'attention', label: 'Needs attention' },
             { value: 'stalled', label: 'Stalled' },
-            { value: 'needs-you', label: 'Needs you' },
+            { value: 'needs-you', label: 'Needs input' },
             { value: 'in-progress', label: 'In progress' },
-            { value: 'waiting', label: 'Waiting' }
+            { value: 'waiting', label: 'Waiting' },
+            { value: 'planned', label: 'Queued' },
+            { value: 'scheduled', label: 'Scheduled' }
           ]}
           onChange={(value) => set(statusFilterAtom, value)}
         />
       </Row>
 
-      {filtered.length === 0 ? (
+      {filtered.length === 0 && visibleQuestions.length === 0 ? (
         <EmptyState
           icon="bot"
-          title={snap.items.length === 0 ? 'No open tasks' : 'No matching tasks'}
+          title={snap.items.length === 0 && (snap.questions ?? []).length === 0 ? 'No open tasks' : 'No matching tasks'}
           description={
-            snap.items.length === 0
-              ? 'Open bot tasks appear here with live agent state and stall detection.'
+            snap.items.length === 0 && (snap.questions ?? []).length === 0
+              ? 'Open bot tasks and pending agent questions appear here.'
               : 'Clear the search or reset the status filter to see all tasks.'
           }
         >
-          {isFiltered && snap.items.length > 0 ? (
+          {isFiltered && (snap.items.length > 0 || (snap.questions ?? []).length > 0) ? (
             <Button size="xs" variant="outline" onPress={clearFilters}>
               Clear filters
             </Button>
           ) : null}
         </EmptyState>
       ) : isFiltered ? (
-        <DividedTaskGroup items={filtered} />
+        <Stack gap="sm">
+          {visibleQuestions.length > 0 ? <QuestionGroup questions={visibleQuestions} /> : null}
+          {filtered.length > 0 ? <DividedTaskGroup items={filtered} questionsByItem={questionsByItem} /> : null}
+        </Stack>
       ) : (
         <Stack gap="sm">
+          {visibleQuestions.length > 0 ? (
+            <Stack gap="xs">
+              <Text size="xs" weight="medium" muted>
+                {`Needs input (${visibleQuestions.length})`}
+              </Text>
+              <QuestionGroup questions={visibleQuestions} />
+            </Stack>
+          ) : null}
           {attention.length > 0 ? (
             <Stack gap="xs">
               <Text size="xs" weight="medium" muted>
                 {`Needs attention (${attention.length})`}
               </Text>
-              <DividedTaskGroup items={attention} />
+              <DividedTaskGroup items={attention} questionsByItem={questionsByItem} />
             </Stack>
           ) : null}
           {active.length > 0 ? (
@@ -366,15 +580,36 @@ function TasksTab({ snap }: { snap: HudSnapshot }) {
               <Text size="xs" weight="medium" muted>
                 {`Active (${active.length})`}
               </Text>
-              <DividedTaskGroup items={active} />
+              <DividedTaskGroup items={active} questionsByItem={questionsByItem} />
             </Stack>
+          ) : null}
+          {scheduled.length > 0 ? (
+            <Collapsible
+              title={`Scheduled (${scheduled.length})`}
+              defaultOpen={attention.length === 0 && active.length === 0 && visibleQuestions.length === 0}
+            >
+              <DividedTaskGroup items={scheduled} questionsByItem={questionsByItem} />
+            </Collapsible>
           ) : null}
           {waiting.length > 0 ? (
             <Collapsible
               title={`Waiting (${waiting.length})`}
-              defaultOpen={attention.length === 0 && active.length === 0}
+              defaultOpen={attention.length === 0 && active.length === 0 && visibleQuestions.length === 0}
             >
-              <DividedTaskGroup items={waiting} />
+              <DividedTaskGroup items={waiting} questionsByItem={questionsByItem} />
+            </Collapsible>
+          ) : null}
+          {queued.length > 0 ? (
+            <Collapsible
+              title={`Queued (${queued.length})`}
+              defaultOpen={attention.length === 0 && active.length === 0 && visibleQuestions.length === 0}
+            >
+              <DividedTaskGroup items={queued} questionsByItem={questionsByItem} />
+            </Collapsible>
+          ) : null}
+          {closed.length > 0 ? (
+            <Collapsible title={`Closed (${closed.length})`}>
+              <DividedTaskGroup items={closed} questionsByItem={questionsByItem} />
             </Collapsible>
           ) : null}
         </Stack>
@@ -395,13 +630,15 @@ function AgentsTab({ snap }: { snap: HudSnapshot }) {
   }
 
   const workingCount = snap.agents.filter((a) => a.state === 'working').length
-  const blockedCount = snap.agents.filter((a) => a.state === 'blocked' || a.state === 'waiting').length
+  const inputCount = snap.agents.filter((a) => a.state === 'blocked' || a.state === 'needs-input').length
+  const waitingCount = snap.agents.filter((a) => a.state === 'waiting').length
+  const scheduledCount = snap.agents.filter((a) => a.state === 'scheduled').length
   const totalTokens = snap.agents.reduce((sum, a) => sum + (a.totalTokens ?? 0), 0)
   const tokenSummary = formatTokens(totalTokens)
-  const summaryParts = [
-    `${workingCount} working`,
-    `${blockedCount} waiting on input`
-  ]
+  const summaryParts = [`${workingCount} working`]
+  if (inputCount > 0) summaryParts.push(`${inputCount} need input`)
+  if (waitingCount > 0) summaryParts.push(`${waitingCount} waiting`)
+  if (scheduledCount > 0) summaryParts.push(`${scheduledCount} scheduled`)
   if (tokenSummary) summaryParts.push(tokenSummary)
 
   return (
@@ -420,7 +657,7 @@ function AgentsTab({ snap }: { snap: HudSnapshot }) {
               <Row justify="between" align="center" gap="xs">
                 <Row gap="xs" align="center">
                   <Badge tone={agentTone(agent)}>
-                    {agent.stalled ? `Stalled ${agent.stallMinutes}m` : agent.state}
+                    {agentLabel(agent)}
                   </Badge>
                   {tokenText ? (
                     <Text size="xs" muted>
@@ -504,10 +741,11 @@ function SlotsTab({ snap }: { snap: HudSnapshot }) {
     )
   }
 
+  const displayNames = slotDisplayNames(slots.rows.map((row) => row.slot))
   const rows: TableRow[] = slots.rows.map((row) => ({
     key: row.slot,
     cells: {
-      slot: row.slot,
+      slot: displayNames.get(row.slot) ?? row.slot,
       status: row.reserved ? `${row.status} (reserved)` : row.status,
       holder: row.holder ?? '—',
       task: row.task ?? '—'
@@ -552,7 +790,7 @@ function SlotsTab({ snap }: { snap: HudSnapshot }) {
                 icon="link"
                 onPress={() => openExternalSafe(r.issueUrl!)}
               >
-                {`${r.slot}: ${r.issueKey ?? 'Ticket'}`}
+                {`${displayNames.get(r.slot) ?? r.slot}: ${r.issueKey ?? 'Ticket'}`}
               </Button>
             ))}
         </Row>
@@ -561,47 +799,97 @@ function SlotsTab({ snap }: { snap: HudSnapshot }) {
   )
 }
 
-const automationColumns: TableColumn[] = [
+const scheduleColumns: TableColumn[] = [
   { key: 'name', label: 'Name', width: 'auto', minWidth: 'sm' },
   { key: 'state', label: 'State', width: 'xs' },
   { key: 'schedule', label: 'Schedule', width: 'sm', hideBelow: 'sm' },
   { key: 'next', label: 'Next', width: 'xs' }
 ]
 
+const watcherColumns: TableColumn[] = [
+  { key: 'name', label: 'Pull request', width: 'auto', minWidth: 'sm' },
+  { key: 'state', label: 'State', width: 'xs' },
+  { key: 'trigger', label: 'Triggers', width: 'sm', hideBelow: 'sm' },
+  { key: 'last', label: 'Deadline', width: 'xs' }
+]
+
+function automationSummary(automations: HudAutomation[]): string {
+  const enabled = automations.filter((auto) => auto.enabled).length
+  return `${enabled} enabled · ${automations.length - enabled} paused`
+}
+
 function SchedulesTab({ snap }: { snap: HudSnapshot }) {
-  if (snap.automations.length === 0) {
+  const schedules = snap.automations.filter((auto) => (auto.kind ?? 'schedule') === 'schedule')
+  if (schedules.length === 0) {
     return (
       <EmptyState
         icon="calendar"
         title="No schedules found"
-        description="Scheduled and event automations will appear here."
+        description="Recurring and one-off schedules appear here, separately from PR watchers."
       />
     )
   }
 
-  const enabledCount = snap.automations.filter((auto) => auto.enabled).length
-  const pausedCount = snap.automations.length - enabledCount
-
-  const rows: TableRow[] = snap.automations.map((auto) => ({
+  const rows: TableRow[] = schedules.map((auto) => ({
     key: auto.id,
     cells: {
       name: auto.name,
       state: auto.enabled ? 'Enabled' : 'Paused',
-      schedule: auto.schedule ?? 'Event',
-      next: auto.nextRunAt ? { type: 'relative', at: auto.nextRunAt, format: 'short' } : '—'
+      schedule: auto.schedule ?? 'One shot',
+      next: auto.nextRunAt ?? auto.deadlineAt
+        ? { type: 'relative', at: auto.nextRunAt ?? auto.deadlineAt!, format: 'short' }
+        : '—'
     }
   }))
 
   return (
     <Stack gap="xs">
       <Text size="xs" muted>
-        {`${enabledCount} enabled · ${pausedCount} paused`}
+        {automationSummary(schedules)}
       </Text>
       <Table
         label="Schedules"
-        columns={automationColumns}
+        columns={scheduleColumns}
         rows={rows}
         emptyText="No schedules."
+        maxHeight="md"
+      />
+    </Stack>
+  )
+}
+
+function WatchersTab({ snap }: { snap: HudSnapshot }) {
+  const watchers = snap.automations.filter((auto) => auto.kind === 'watcher')
+  if (watchers.length === 0) {
+    return (
+      <EmptyState
+        icon="search"
+        title="No PR watchers found"
+        description="GitHub and other event-driven watchers appear here, separately from recurring schedules."
+      />
+    )
+  }
+
+  const rows: TableRow[] = watchers.map((auto) => ({
+    key: auto.id,
+    cells: {
+      name: auto.name,
+      state: auto.enabled ? 'Watching' : 'Paused',
+      trigger: auto.trigger ?? 'Event',
+      last: auto.deadlineAt ? { type: 'relative', at: auto.deadlineAt, format: 'short' } : '—'
+    }
+  }))
+
+  return (
+    <Stack gap="xs">
+      <Text size="xs" muted>
+        {automationSummary(watchers)}
+      </Text>
+      <Table
+        label="PR watchers"
+        columns={watcherColumns}
+        rows={rows}
+        emptyText="No PR watchers."
         maxHeight="md"
       />
     </Stack>
@@ -657,6 +945,8 @@ export default function Panel() {
     snap.summary.maxSlots > 0
       ? `Slots (${snap.summary.slotsRunning}/${snap.summary.maxSlots})`
       : 'Slots'
+  const scheduleCount = snap.automations.filter((auto) => (auto.kind ?? 'schedule') === 'schedule').length
+  const watcherCount = snap.automations.filter((auto) => auto.kind === 'watcher').length
 
   return (
     <Stack gap="sm">
@@ -735,7 +1025,10 @@ export default function Panel() {
         <Tab value="slots" label={slotsLabel} icon="layers">
           <SlotsTab snap={snap} />
         </Tab>
-        <Tab value="automations" label={`Schedules (${snap.automations.length})`} icon="calendar">
+        <Tab value="watchers" label={`Watchers (${watcherCount})`} icon="search">
+          <WatchersTab snap={snap} />
+        </Tab>
+        <Tab value="automations" label={`Schedules (${scheduleCount})`} icon="calendar">
           <SchedulesTab snap={snap} />
         </Tab>
       </Tabs>

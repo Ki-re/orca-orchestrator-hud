@@ -10,8 +10,11 @@ const sampleSnapshot: HudSnapshot = {
     needsYou: 1,
     inProgress: 1,
     waiting: 1,
+    queued: 0,
+    scheduled: 0,
     working: 1,
     blockedAgents: 0,
+    agentsNeedingInput: 0,
     stalled: 1,
     slotsRunning: 3,
     maxSlots: 6
@@ -30,6 +33,9 @@ const sampleSnapshot: HudSnapshot = {
       issueUrl: 'https://linear.app/acme/issue/APP-101',
       dispatchIds: ['d-1'],
       automationIds: [],
+      questionIds: [],
+      scheduledFor: null,
+      chatId: null,
       workspaceId: 'ws-1',
       terminalId: 't-1',
       updatedAt: NOW - 35 * 60_000,
@@ -50,6 +56,9 @@ const sampleSnapshot: HudSnapshot = {
       issueUrl: 'https://linear.app/acme/issue/APP-102',
       dispatchIds: [],
       automationIds: [],
+      questionIds: [],
+      scheduledFor: null,
+      chatId: null,
       workspaceId: null,
       terminalId: null,
       updatedAt: NOW - 10 * 60_000,
@@ -70,6 +79,9 @@ const sampleSnapshot: HudSnapshot = {
       issueUrl: null,
       dispatchIds: [],
       automationIds: ['auto-1'],
+      questionIds: [],
+      scheduledFor: null,
+      chatId: null,
       workspaceId: null,
       terminalId: null,
       updatedAt: NOW - 15 * 60_000,
@@ -78,6 +90,7 @@ const sampleSnapshot: HudSnapshot = {
       stallReason: null
     }
   ],
+  questions: [],
   agents: [
     {
       id: 'agent-1',
@@ -117,11 +130,14 @@ const sampleSnapshot: HudSnapshot = {
       id: 'auto-1',
       name: 'Weekday EOD digest',
       agent: 'claude',
+      kind: 'schedule',
+      trigger: null,
       schedule: '0 18 * * 1-5',
       timezone: 'Europe/Madrid',
       enabled: true,
       nextRunAt: NOW + 60 * 60_000,
-      lastRunAt: NOW - 24 * 60 * 60_000
+      lastRunAt: NOW - 24 * 60 * 60_000,
+      deadlineAt: null
     }
   ],
   warnings: [],
@@ -137,7 +153,7 @@ afterEach(async () => {
 test('renders empty state when no items or agents exist', async () => {
   const emptySnap: HudSnapshot = {
     ...sampleSnapshot,
-    summary: { needsYou: 0, inProgress: 0, waiting: 0, working: 0, blockedAgents: 0, stalled: 0, slotsRunning: 0, maxSlots: 0 },
+    summary: { needsYou: 0, inProgress: 0, waiting: 0, queued: 0, scheduled: 0, working: 0, blockedAgents: 0, agentsNeedingInput: 0, stalled: 0, slotsRunning: 0, maxSlots: 0 },
     items: [],
     agents: [],
     slots: { configured: false, running: 0, held: 0, free: 0, maxSlots: 0, rows: [], error: null },
@@ -207,13 +223,103 @@ test('renders attention-first tasks, filters with recovery, cross-tab stall bann
 
   await view.select({ label: 'HUD sections' }, 'slots')
   assert.ok(view.find({ text: '3 of 6 running' }))
-  await view.press({ text: 's1: APP-101' })
+  await view.press({ text: '1: APP-101' })
   assert.equal(host.callsOf('shell.openExternal').length, 4)
 
   await view.select({ label: 'HUD sections' }, 'automations')
   assert.ok(view.find({ text: '1 enabled · 0 paused' }))
   assert.deepEqual(view.rowsOf({ label: 'Schedules' }), ['auto-1'])
 
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.deepEqual(view.refusals, [])
+})
+
+test('separates queued and scheduled work, answers questions, and lists PR watchers', async () => {
+  const answers: unknown[] = []
+  const openedChats: unknown[] = []
+  const snap: HudSnapshot = {
+    ...sampleSnapshot,
+    summary: { ...sampleSnapshot.summary, queued: 1, scheduled: 1 },
+    items: [
+      ...sampleSnapshot.items.map((item) =>
+        item.id === '2' ? { ...item, chatId: 'chat-2', questionIds: ['msg-1'] } : item
+      ),
+      {
+        ...sampleSnapshot.items[2],
+        id: '4',
+        title: 'APP-105 Queue migration cleanup',
+        status: 'planned',
+        automationIds: [],
+        scheduledFor: null
+      },
+      {
+        ...sampleSnapshot.items[2],
+        id: '5',
+        title: 'APP-106 Rotate secrets after release',
+        status: 'waiting',
+        scheduledFor: NOW + 2 * 60 * 60_000
+      }
+    ],
+    questions: [
+      {
+        id: 'msg-1',
+        sender: 'ctx_abc123',
+        subject: 'Question',
+        body: 'Approve the APP-102 rollout?',
+        options: ['Approve', 'Hold'],
+        runId: 'run-1',
+        taskId: 'task-1',
+        dispatchId: 'ctx_abc123',
+        itemId: 'Coordinator:2',
+        createdAt: NOW - 60_000
+      }
+    ],
+    automations: [
+      sampleSnapshot.automations[0],
+      {
+        ...sampleSnapshot.automations[0],
+        id: 'watch-1',
+        name: 'PR acme/api#88',
+        kind: 'watcher',
+        trigger: 'ci finished · review',
+        schedule: null,
+        nextRunAt: null,
+        lastRunAt: null,
+        deadlineAt: NOW + 60 * 60_000
+      }
+    ]
+  }
+  const host = mockHost({
+    requests: {
+      'hud.snapshot': () => snap,
+      'hud.refresh': () => snap,
+      'hud.answer': (input: unknown) => {
+        answers.push(input)
+        return { ok: true }
+      },
+      'hud.openChat': (input: unknown) => {
+        openedChats.push(input)
+        return { ok: true }
+      }
+    }
+  })
+  view = await mount(panel, { host })
+  await view.select({ label: 'HUD sections' }, 'items')
+  assert.ok(view.find({ label: 'Queued (1)' }))
+  assert.ok(view.find({ label: 'Scheduled (1)' }))
+  await view.type({ label: 'Answer ctx_abc123' }, 'Approved; deploy it')
+  await view.press({ text: 'Send answer' })
+  assert.deepEqual(answers, [{ questionId: 'msg-1', body: 'Approved; deploy it', runId: 'run-1' }])
+
+  await view.press({ text: 'Open chat' })
+  assert.deepEqual(openedChats, [{ bot: 'Coordinator', chatId: 'chat-2' }])
+
+  await view.select({ label: 'HUD sections' }, 'watchers')
+  assert.ok(view.find({ text: '1 enabled · 0 paused' }))
+  assert.deepEqual(view.rowsOf({ label: 'PR watchers' }), ['watch-1'])
+  await view.select({ label: 'HUD sections' }, 'automations')
+  assert.deepEqual(view.rowsOf({ label: 'Schedules' }), ['auto-1'])
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
   assert.deepEqual(view.refusals, [])

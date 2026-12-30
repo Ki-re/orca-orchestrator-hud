@@ -1,6 +1,8 @@
 import type {
   AgentState,
+  HudAutomation,
   HudItem,
+  HudQuestion,
   HudSlot,
   HudSlotPool,
   HudWorkspaceAgent,
@@ -85,12 +87,16 @@ export function normalizeItemStatus(raw: unknown): ItemStatus {
 }
 
 export function normalizeAgentState(raw: unknown): AgentState {
-  const text = (asString(raw) ?? '').toLowerCase()
+  const text = (asString(raw) ?? '').toLowerCase().replace(/[\s_]+/g, '-')
   if (text === 'working' || text === 'running' || text === 'active' || text === 'busy') {
     return 'working'
   }
-  if (text === 'blocked' || text === 'permission' || text === 'needs-input' || text === 'needs-you') {
-    return 'blocked'
+  if (text === 'permission' || text === 'needs-input' || text === 'needs-you' || text === 'input-required' || text === 'awaiting-input') {
+    return 'needs-input'
+  }
+  if (text === 'blocked') return 'blocked'
+  if (text === 'scheduled' || text === 'scheduled-for-later' || text === 'awaiting-schedule' || text === 'snoozed') {
+    return 'scheduled'
   }
   if (text === 'waiting' || text === 'paused') return 'waiting'
   if (text === 'done' || text === 'completed' || text === 'finished') return 'done'
@@ -127,6 +133,24 @@ function collectLinkStrings(value: unknown, out: string[]): void {
   for (const key of ['ref', 'url', 'href', 'link', 'value', 'id', 'target']) {
     if (typeof rec[key] === 'string') out.push(rec[key] as string)
   }
+}
+
+function collectLinkIds(value: unknown, dispatchIds: Set<string>, automationIds: Set<string>): void {
+  if (Array.isArray(value)) {
+    for (const entry of value) collectLinkIds(entry, dispatchIds, automationIds)
+    return
+  }
+  const rec = asRecord(value)
+  if (!rec) return
+  const kind = (asString(rec.kind) ?? '').toLowerCase()
+  const ref = asString(rec.ref) ?? asString(rec.id)
+  if (!ref) return
+  if (kind === 'dispatch') {
+    dispatchIds.add(ref.replace(/^dispatch:/, ''))
+    const latest = asString(rec.latest)
+    if (latest) dispatchIds.add(latest.replace(/^dispatch:/, ''))
+  }
+  if (kind === 'automation') automationIds.add(ref.replace(/^automation:/, ''))
 }
 
 function extractPrUrl(text: string): string | null {
@@ -244,6 +268,10 @@ export function parseBotItems(raw: unknown, defaultBot = 'bot'): HudItem[] {
     const prUrls = new Set<string>()
     const dispatchIds = new Set<string>()
     const automationIds = new Set<string>()
+    collectLinkIds(rec.links, dispatchIds, automationIds)
+    collectLinkIds(rec.refs, dispatchIds, automationIds)
+    collectLinkIds(rec.workers, dispatchIds, automationIds)
+    collectLinkIds(rec.automations, dispatchIds, automationIds)
     let explicitIssueUrl: string | null = asString(rec.issueUrl)
     if (explicitIssueUrl && !/^https?:\/\//i.test(explicitIssueUrl)) explicitIssueUrl = null
     for (const s of linkStrings) {
@@ -264,13 +292,22 @@ export function parseBotItems(raw: unknown, defaultBot = 'bot'): HudItem[] {
       parseTimestamp(rec.updatedAt ?? rec.lastActivityAt ?? rec.changedAt ?? rec.modifiedAt) ??
       comment.at ??
       parseTimestamp(rec.createdAt)
+    const wait = asRecord(rec.wait)
+    const question = asRecord(rec.question)
+    const note =
+      asString(rec.note) ??
+      asString(wait?.text) ??
+      asString(rec.waitingOn) ??
+      asString(rec.question) ??
+      asString(question?.text) ??
+      asString(question?.gist)
 
     items.push({
       id: id || title,
       bot,
       title,
       status: normalizeItemStatus(rec.status ?? rec.state),
-      note: asString(rec.note) ?? asString(rec.waitingOn) ?? asString(rec.question),
+      note,
       latestComment: comment.text,
       doneMeans: asString(rec.doneMeans) ?? asString(rec.done_means),
       prUrls: [...prUrls],
@@ -278,6 +315,9 @@ export function parseBotItems(raw: unknown, defaultBot = 'bot'): HudItem[] {
       issueUrl: explicitIssueUrl,
       dispatchIds: [...dispatchIds],
       automationIds: [...automationIds],
+      questionIds: [],
+      scheduledFor: parseTimestamp(rec.snoozedUntil),
+      chatId: asString(asRecord(rec.chat)?.id),
       workspaceId: asString(rec.workspaceId) ?? asString(rec.worktreeId),
       terminalId: asString(rec.terminalId),
       updatedAt,
@@ -302,19 +342,20 @@ export function parseWorktreePs(raw: unknown): WorktreeHint[] {
     for (const a of agents) {
       const ar = asRecord(a)
       if (!ar) continue
-      lastAsked ??= asString(ar.lastAsked) ?? asString(ar.lastPrompt)
+      lastAsked ??= asString(ar.lastAsked) ?? asString(ar.lastPrompt) ?? asString(ar.prompt)
       lastSaid ??= asString(ar.lastSaid) ?? asString(ar.lastAssistantMessage)
       const disp = asString(ar.dispatchId)
       if (disp) dispatchIds.add(disp.replace(/^dispatch:/i, ''))
     }
-    const prRec = asRecord(rec.pr)
+    const prRec = asRecord(rec.pr) ?? asRecord(rec.linkedPR)
     const prUrl =
       asString(rec.prUrl) ??
+      asString(rec.linkedPR) ??
       asString(prRec?.url) ??
-      (typeof rec.pr === 'string' && extractPrUrl(rec.pr)) ??
+      (typeof rec.pr === 'string' ? extractPrUrl(rec.pr) : null) ??
       null
-    const issueRec = asRecord(rec.issue) ?? asRecord(rec.linearIssue)
-    const issueUrl = asString(rec.issueUrl) ?? asString(issueRec?.url) ?? null
+    const issueRec = asRecord(rec.issue) ?? asRecord(rec.linearIssue) ?? asRecord(rec.linkedLinearIssue)
+    const issueUrl = asString(rec.issueUrl) ?? asString(rec.linkedLinearIssue) ?? asString(issueRec?.url) ?? null
 
     hints.push({
       workspaceId: asString(rec.id) ?? asString(rec.workspaceId) ?? asString(rec.worktreeId),
@@ -371,6 +412,107 @@ export function parseAgentList(raw: unknown): HudWorkspaceAgent[] {
   return result
 }
 
+function parseOptions(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .map((entry) => {
+      if (typeof entry === 'string') return asString(entry)
+      const rec = asRecord(entry)
+      return asString(rec?.label) ?? asString(rec?.value) ?? asString(rec?.text)
+    })
+    .filter((entry): entry is string => Boolean(entry))
+}
+
+export function parseAutomations(raw: unknown): HudAutomation[] {
+  const rows = pickArray(raw, ['automations', 'items', 'data'])
+  const result: HudAutomation[] = []
+  for (const row of rows) {
+    const rec = asRecord(row)
+    const id = asString(rec?.id)
+    const name = asString(rec?.name)
+    if (!rec || !id || !name) continue
+
+    const on = Array.isArray(rec.on) ? rec.on : []
+    const events = on
+      .map((entry) => {
+        const trigger = asRecord(entry)
+        return asString(trigger?.event) ?? asString(trigger?.source)
+      })
+      .filter((entry): entry is string => Boolean(entry))
+    const uniqueEvents = [...new Set(events)]
+    const kind = uniqueEvents.length > 0 ? 'watcher' : 'schedule'
+    const trigger = uniqueEvents.length > 0
+      ? `${uniqueEvents.slice(0, 3).map((event) => event.replaceAll('_', ' ')).join(' · ')}${uniqueEvents.length > 3 ? ` +${uniqueEvents.length - 3}` : ''}`
+      : null
+    const bot = asRecord(rec.bot)
+    const agentSetup = asRecord(bot?.agentSetup)
+    result.push({
+      id,
+      name,
+      agent: asString(rec.agentId) ?? asString(rec.agent) ?? asString(agentSetup?.agent) ?? 'agent',
+      kind,
+      trigger,
+      schedule: asString(rec.rrule) ?? asString(rec.schedule) ?? (rec.once ? 'Once' : null),
+      timezone: asString(rec.timezone) ?? 'local',
+      enabled: typeof rec.enabled === 'boolean' ? rec.enabled : true,
+      nextRunAt: parseTimestamp(rec.nextRunAt ?? rec.nextRun),
+      lastRunAt: parseTimestamp(rec.lastRunAt),
+      deadlineAt: parseTimestamp(asRecord(rec.once)?.by)
+    })
+  }
+  return result
+}
+
+export function parsePendingQuestions(raw: unknown): HudQuestion[] {
+  const rows = pickArray(raw, ['messages', 'items', 'data'])
+  const result: HudQuestion[] = []
+  for (const row of rows) {
+    const rec = asRecord(row)
+    if (!rec) continue
+    const type = asString(rec.type)
+    const questionStatus = asString(rec.question_status) ?? asString(rec.questionStatus)
+    if (questionStatus ? questionStatus !== 'pending' : type !== 'question') continue
+
+    const id = asString(rec.id)
+    let payload = asRecord(rec.payload)
+    if (!payload && typeof rec.payload === 'string') {
+      try {
+        payload = asRecord(JSON.parse(rec.payload))
+      } catch {
+        payload = null
+      }
+    }
+    const body = asString(rec.body) ?? asString(rec.question) ?? asString(payload?.question)
+    if (!id || !body) continue
+
+    const fromHandle = asString(rec.from_handle) ?? asString(rec.from)
+    const toHandle = asString(rec.to_handle) ?? asString(rec.to)
+    const dispatchId =
+      asString(payload?.dispatchId) ??
+      asString(rec.dispatchId) ??
+      fromHandle?.match(/^(?:dispatch:)?(ctx_[A-Za-z0-9._-]+)$/)?.[1] ??
+      null
+    const runId =
+      asString(rec.run_id) ??
+      asString(rec.runId) ??
+      toHandle?.match(/^run:(run_[A-Za-z0-9._-]+)$/)?.[1] ??
+      null
+    result.push({
+      id,
+      sender: fromHandle?.replace(/^dispatch:/, '') ?? 'agent',
+      subject: asString(rec.subject) ?? 'Agent question',
+      body,
+      options: parseOptions(payload?.options ?? rec.options),
+      runId,
+      taskId: asString(payload?.taskId) ?? asString(rec.taskId),
+      dispatchId,
+      itemId: null,
+      createdAt: parseTimestamp(rec.created_at ?? rec.createdAt ?? rec.delivered_at ?? rec.deliveredAt)
+    })
+  }
+  return result
+}
+
 function classifySlotStatus(status: string, holder: string | null): {
   running: boolean
   held: boolean
@@ -406,6 +548,7 @@ function parseSlotRowsFromJson(raw: unknown): HudSlot[] | null {
     const holder = asString(rec.holder) ?? asString(rec.owner) ?? asString(rec.lease)
     const task = asString(rec.issue) ?? asString(rec.task) ?? asString(rec.branch)
     const flags = classifySlotStatus(status, holder)
+    if (rec.base === true) flags.reserved = true
     const issueUrl = task ? extractIssueUrl(task) : null
     const issueKey = extractIssueKey(task, holder, issueUrl)
     rows.push({ slot, status, holder, task, issueKey, issueUrl, ...flags })
@@ -438,6 +581,18 @@ export function parseSlotOutput(stdout: string, maxSlots: number, configured = t
   if (!rows) {
     rows = []
     const lines = clean.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+    const firstColumns = (lines[0] ?? '').split(/\t+|\s{2,}/).map((part) => part.trim().toLowerCase())
+    if (firstColumns[0] === 'stack' && firstColumns.includes('ram')) {
+      return {
+        configured: true,
+        running: 0,
+        held: 0,
+        free: 0,
+        maxSlots,
+        rows: [],
+        error: 'This stack table has RAM and idle columns; use its JSON output instead.'
+      }
+    }
     let headerSeen = false
     for (const line of lines) {
       if (/^[-=+─│┌┐└┘├┤┬┴┼\s]+$/.test(line)) continue
