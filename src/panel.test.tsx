@@ -332,6 +332,22 @@ test('separates queued and scheduled work, answers questions, and lists PR watch
         agent: 'opencode',
         kind: 'schedule',
         schedule: '0 8 * * *'
+      },
+      {
+        ...sampleSnapshot.automations[0],
+        id: 'auto-3',
+        name: 'Codex type audit',
+        agent: 'codex',
+        kind: 'schedule',
+        schedule: '0 9 * * *'
+      },
+      {
+        ...sampleSnapshot.automations[0],
+        id: 'auto-4',
+        name: 'Custom API runner',
+        agent: 'api-bot',
+        kind: 'schedule',
+        schedule: '0 10 * * *'
       }
     ]
   }
@@ -373,7 +389,9 @@ test('separates queued and scheduled work, answers questions, and lists PR watch
   await view.select({ label: 'HUD sections' }, 'automations')
   assert.ok(view.find({ text: 'Weekday EOD digest' }))
   assert.ok(view.findAll({ type: 'Image' }).some((el) => el.props.alt === 'Claude' && el.props.src === 'assets/claude.png'))
-  assert.ok(view.find({ text: 'opencode' }))
+  assert.ok(view.findAll({ type: 'Image' }).some((el) => el.props.alt === 'OpenCode' && el.props.src === 'assets/opencode.png'))
+  assert.ok(view.findAll({ type: 'Image' }).some((el) => el.props.alt === 'Codex' && el.props.src === 'assets/codex.png'))
+  assert.ok(view.find({ text: 'api-bot' }))
   assert.ok(view.find({ text: '0 18 * * 1-5' }))
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])

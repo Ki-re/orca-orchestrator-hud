@@ -100,14 +100,53 @@ function itemLabel(item: HudItem): string {
   return 'Queued'
 }
 
+function matchesBrandToken(value: string, token: string): boolean {
+  if (value === token) return true
+  for (const sep of ['-', '_', ' ', '/']) {
+    if (value.startsWith(`${token}${sep}`) || value.endsWith(`${sep}${token}`)) return true
+    if (value.includes(`${sep}${token}${sep}`)) return true
+  }
+  return false
+}
+
 function resolveAgentLogo(agent: string | null | undefined): { src: string; alt: string } | null {
   const normalized = (agent ?? '').trim().toLowerCase()
   if (!normalized) return null
   if (normalized.includes('claude') || normalized.includes('anthropic')) {
     return { src: 'assets/claude.png', alt: 'Claude' }
   }
-  if (normalized.includes('antigravity') || normalized === 'agy') {
+  if (normalized.includes('antigravity') || matchesBrandToken(normalized, 'agy')) {
     return { src: 'assets/antigravity.png', alt: 'Antigravity' }
+  }
+  if (normalized.includes('opencode') || normalized.includes('open-code') || normalized.includes('open_code')) {
+    return { src: 'assets/opencode.png', alt: 'OpenCode' }
+  }
+  if (normalized.includes('codex') || normalized.includes('openai') || matchesBrandToken(normalized, 'gpt')) {
+    return { src: 'assets/codex.png', alt: 'Codex' }
+  }
+  if (normalized.includes('gemini')) {
+    return { src: 'assets/gemini.png', alt: 'Gemini' }
+  }
+  if (normalized.includes('cursor')) {
+    return { src: 'assets/cursor.png', alt: 'Cursor' }
+  }
+  if (normalized.includes('copilot')) {
+    return { src: 'assets/copilot.png', alt: 'Copilot' }
+  }
+  if (normalized.includes('deepseek') || matchesBrandToken(normalized, 'dsh')) {
+    return { src: 'assets/deepseek.png', alt: 'DeepSeek' }
+  }
+  if (normalized.includes('windsurf') || normalized.includes('codeium')) {
+    return { src: 'assets/windsurf.png', alt: 'Windsurf' }
+  }
+  if (normalized.includes('aider')) {
+    return { src: 'assets/aider.png', alt: 'Aider' }
+  }
+  if (matchesBrandToken(normalized, 'amp')) {
+    return { src: 'assets/amp.png', alt: 'Amp' }
+  }
+  if (matchesBrandToken(normalized, 'pi')) {
+    return { src: 'assets/pi.png', alt: 'Pi' }
   }
   return null
 }
