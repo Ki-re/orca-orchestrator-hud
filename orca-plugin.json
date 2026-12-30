@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "orchestrator-hud",
   "name": "Orchestrator HUD",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Live status bar pill, bot-item control room, fleet activity monitor, stall detector, and optional slot-pool watcher for Orca bots and coding agents.",
   "author": {
     "name": "Erik Batiste",
@@ -150,6 +150,13 @@
         "description": "Show a desktop notification once when a new bot item requires your input.",
         "type": "boolean",
         "default": true
+      },
+      {
+        "key": "includeWorkerQuestions",
+        "title": "Include internal worker questions",
+        "description": "Also surface pending worker-to-coordinator orchestration questions and blocked agents as Needs input. Leave off when a Dispatcher bot triages worker questions and escalates only Needs you items.",
+        "type": "boolean",
+        "default": false
       },
       {
         "key": "slotCommand",

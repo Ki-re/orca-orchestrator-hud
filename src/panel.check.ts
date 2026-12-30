@@ -24,7 +24,7 @@ const emptySnapshot: HudSnapshot = {
   slots: { configured: false, running: 0, held: 0, free: 0, maxSlots: 0, rows: [], error: null },
   automations: [],
   warnings: [],
-  settings: { botFilter: '', stallThresholdMinutes: 25, maxSlots: 0, issueUrlTemplate: '' }
+  settings: { botFilter: '', stallThresholdMinutes: 25, maxSlots: 0, issueUrlTemplate: '', includeWorkerQuestions: false }
 }
 
 const busySnapshot: HudSnapshot = {
@@ -167,7 +167,7 @@ const busySnapshot: HudSnapshot = {
     }
   ],
   warnings: [],
-  settings: { botFilter: 'Coordinator', stallThresholdMinutes: 25, maxSlots: 6, issueUrlTemplate: 'https://linear.app/acme/issue/{key}' }
+  settings: { botFilter: 'Coordinator', stallThresholdMinutes: 25, maxSlots: 6, issueUrlTemplate: 'https://linear.app/acme/issue/{key}', includeWorkerQuestions: false }
 }
 
 const stalledSnapshot: HudSnapshot = {

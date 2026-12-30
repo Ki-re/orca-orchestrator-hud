@@ -4,6 +4,7 @@ export type AutomationKind = 'schedule' | 'watcher'
 
 export type HudItemQuestionChoice = {
   label: string
+  detail?: string | null
   recommended: boolean
 }
 
@@ -132,6 +133,7 @@ export type HudSettings = {
   stallThresholdMinutes: number
   notifyOnStall: boolean
   notifyOnNeedsYou: boolean
+  includeWorkerQuestions: boolean
   slotCommand: string
   slotWorkingDir: string
   maxSlots: number
@@ -147,7 +149,7 @@ export type HudSnapshot = {
   slots: HudSlotPool
   automations: HudAutomation[]
   warnings: string[]
-  settings: Pick<HudSettings, 'botFilter' | 'stallThresholdMinutes' | 'maxSlots' | 'issueUrlTemplate'>
+  settings: Pick<HudSettings, 'botFilter' | 'stallThresholdMinutes' | 'maxSlots' | 'issueUrlTemplate' | 'includeWorkerQuestions'>
 }
 
 declare module 'orca' {

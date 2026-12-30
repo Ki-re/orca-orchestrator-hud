@@ -154,4 +154,60 @@ test('formats live verdict line for every operational state', () => {
     ),
     '1 stalled (35m) · 1 waiting on you'
   )
+  assert.equal(
+    formatVerdict(
+      buildSummary(
+        [makeItem({ id: '1', status: 'in-progress', updatedAt: NOW - 5 * MIN }), makeItem({ id: '2', status: 'in-progress', updatedAt: NOW - 5 * MIN })],
+        [
+          makeAgent({ id: 'a1', state: 'working' }),
+          makeAgent({ id: 'a2', state: 'working' }),
+          makeAgent({ id: 'a3', state: 'working' }),
+          makeAgent({ id: 'a4', state: 'working' }),
+          makeAgent({ id: 'a5', state: 'working' })
+        ],
+        emptySlots
+      ),
+      []
+    ),
+    'Active · 2 tasks · 5 agents running'
+  )
+})
+
+test('excludes internal worker questions and blocked agents from needsYou by default', () => {
+  const emptySlots: HudSlotPool = { configured: false, running: 0, held: 0, free: 0, maxSlots: 0, rows: [], error: null }
+  const questions = [
+    {
+      id: 'q1',
+      sender: 'ctx_1',
+      subject: 'Lead question',
+      body: 'Should I reuse helper?',
+      options: [],
+      runId: 'run-1',
+      taskId: null,
+      dispatchId: null,
+      itemId: null,
+      createdAt: NOW
+    }
+  ]
+  const agents = [
+    makeAgent({ id: 'a-blocked', state: 'blocked' }),
+    makeAgent({ id: 'a-sched', state: 'scheduled' })
+  ]
+  const stalled = makeItem({ id: 's1', status: 'in-progress', stalled: true, stallMinutes: 30 })
+  const active = makeItem({ id: 'a1', status: 'in-progress', stalled: false, updatedAt: NOW - 5 * MIN })
+
+  const defaultSummary = buildSummary([stalled, active], agents, emptySlots, questions)
+  assert.equal(defaultSummary.needsYou, 0)
+  assert.equal(defaultSummary.inProgress, 1)
+  assert.equal(defaultSummary.scheduled, 0)
+  assert.equal(defaultSummary.blockedAgents, 1)
+  assert.equal(defaultSummary.agentsNeedingInput, 1)
+
+  const noStallSummary = buildSummary([active], agents, emptySlots, questions)
+  const bar = formatStatusBar(noStallSummary)
+  assert.equal(bar.tone, 'success')
+  assert.match(bar.text, /1 task/)
+
+  const optInSummary = buildSummary([active], agents, emptySlots, questions, { includeWorkerQuestions: true })
+  assert.equal(optInSummary.needsYou, 2)
 })

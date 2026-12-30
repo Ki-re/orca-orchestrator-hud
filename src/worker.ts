@@ -39,6 +39,7 @@ const DEFAULT_SETTINGS: HudSettings = {
   stallThresholdMinutes: 25,
   notifyOnStall: true,
   notifyOnNeedsYou: true,
+  includeWorkerQuestions: false,
   slotCommand: '',
   slotWorkingDir: '',
   maxSlots: 0,
@@ -64,6 +65,7 @@ function parseSettings(raw: Record<string, JsonValue>): HudSettings {
     stallThresholdMinutes: clampInt(raw.stallThresholdMinutes, DEFAULT_SETTINGS.stallThresholdMinutes, 5, 240),
     notifyOnStall: typeof raw.notifyOnStall === 'boolean' ? raw.notifyOnStall : DEFAULT_SETTINGS.notifyOnStall,
     notifyOnNeedsYou: typeof raw.notifyOnNeedsYou === 'boolean' ? raw.notifyOnNeedsYou : DEFAULT_SETTINGS.notifyOnNeedsYou,
+    includeWorkerQuestions: typeof raw.includeWorkerQuestions === 'boolean' ? raw.includeWorkerQuestions : DEFAULT_SETTINGS.includeWorkerQuestions,
     slotCommand: typeof raw.slotCommand === 'string' ? raw.slotCommand.trim() : DEFAULT_SETTINGS.slotCommand,
     slotWorkingDir: typeof raw.slotWorkingDir === 'string' ? raw.slotWorkingDir.trim() : DEFAULT_SETTINGS.slotWorkingDir,
     maxSlots: clampInt(raw.maxSlots, DEFAULT_SETTINGS.maxSlots, 0, 64),
@@ -101,9 +103,88 @@ function emptySnapshot(now: number, settings: HudSettings): HudSnapshot {
       botFilter: settings.botFilter,
       stallThresholdMinutes: settings.stallThresholdMinutes,
       maxSlots: settings.maxSlots,
-      issueUrlTemplate: settings.issueUrlTemplate
+      issueUrlTemplate: settings.issueUrlTemplate,
+      includeWorkerQuestions: settings.includeWorkerQuestions
     }
   }
+}
+
+function normalizeLower(value: string | null | undefined): string | null {
+  const trimmed = value?.trim().toLowerCase()
+  return trimmed && trimmed.length > 0 ? trimmed : null
+}
+
+function agentsMatch(a: HudWorkspaceAgent, b: HudWorkspaceAgent): boolean {
+  if (a.sessionId && b.sessionId && a.sessionId === b.sessionId) return true
+  if (a.terminalId && b.terminalId && a.terminalId === b.terminalId) return true
+  if (a.id === b.id) return true
+  if (
+    (a.sessionId && (a.sessionId === b.id || a.sessionId === b.terminalId)) ||
+    (b.sessionId && (b.sessionId === a.id || b.sessionId === a.terminalId))
+  ) {
+    return true
+  }
+  if (a.sessionId && b.sessionId && a.sessionId !== b.sessionId) return false
+  if (a.terminalId && b.terminalId && a.terminalId !== b.terminalId) return false
+
+  const aWsName = normalizeLower(a.workspaceName)
+  const bWsName = normalizeLower(b.workspaceName)
+  const aBranch = normalizeLower(a.branch)
+  const bBranch = normalizeLower(b.branch)
+  const sameWorkspace =
+    Boolean(a.workspaceId && b.workspaceId && a.workspaceId === b.workspaceId) ||
+    Boolean(aWsName && bWsName && aWsName === bWsName && (!aBranch || !bBranch || aBranch === bBranch))
+  if (!sameWorkspace) return false
+
+  const aProvider = normalizeLower(a.agent)
+  const bProvider = normalizeLower(b.agent)
+  const sameProvider = !aProvider || !bProvider || aProvider === bProvider
+
+  const aTitle = normalizeLower(a.title)
+  const bTitle = normalizeLower(b.title)
+  const sameTitle = !aTitle || !bTitle || aTitle === bTitle
+  return sameProvider && sameTitle
+}
+
+function combineAgent(existing: HudWorkspaceAgent, incoming: HudWorkspaceAgent): HudWorkspaceAgent {
+  return {
+    ...existing,
+    ...incoming,
+    workspaceId: incoming.workspaceId ?? existing.workspaceId,
+    terminalId: incoming.terminalId ?? existing.terminalId,
+    sessionId: incoming.sessionId ?? existing.sessionId,
+    workspaceName: incoming.workspaceName ?? existing.workspaceName,
+    branch: incoming.branch ?? existing.branch,
+    agent: incoming.agent ?? existing.agent,
+    title: incoming.title ?? existing.title,
+    stageComment: incoming.stageComment ?? existing.stageComment,
+    lastMessage: incoming.lastMessage ?? existing.lastMessage,
+    prUrl: incoming.prUrl ?? existing.prUrl,
+    issueKey: incoming.issueKey ?? existing.issueKey,
+    issueUrl: incoming.issueUrl ?? existing.issueUrl,
+    totalTokens: incoming.totalTokens ?? existing.totalTokens
+  }
+}
+
+export function mergeAgents(primary: HudWorkspaceAgent[], secondary: HudWorkspaceAgent[]): HudWorkspaceAgent[] {
+  const merged: HudWorkspaceAgent[] = []
+  for (const agent of secondary) {
+    const idx = merged.findIndex((existing) => agentsMatch(existing, agent))
+    if (idx >= 0) {
+      merged[idx] = combineAgent(merged[idx], agent)
+    } else {
+      merged.push(agent)
+    }
+  }
+  for (const agent of primary) {
+    const idx = merged.findIndex((existing) => agentsMatch(existing, agent))
+    if (idx >= 0) {
+      merged[idx] = combineAgent(merged[idx], agent)
+    } else {
+      merged.push(agent)
+    }
+  }
+  return merged
 }
 
 function parseJsonSafe(text: string): unknown | null {
@@ -409,12 +490,15 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
       updatedAt: now(),
       items: sortedItems,
       agents: sortedAgents,
-      summary: buildSummary(sortedItems, sortedAgents, snapshot.slots, snapshot.questions),
+      summary: buildSummary(sortedItems, sortedAgents, snapshot.slots, snapshot.questions, {
+        includeWorkerQuestions: settings.includeWorkerQuestions
+      }),
       settings: {
         botFilter: settings.botFilter,
         stallThresholdMinutes: settings.stallThresholdMinutes,
         maxSlots: settings.maxSlots,
-        issueUrlTemplate: settings.issueUrlTemplate
+        issueUrlTemplate: settings.issueUrlTemplate,
+        includeWorkerQuestions: settings.includeWorkerQuestions
       }
     }
     publish(next)
@@ -574,7 +658,9 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
       runCliJson(['agent', 'list', '--json'], warnings, 'agent list'),
       loadSlots(warnings),
       runCliJson(['automations', 'list', '--json'], warnings, 'automations list'),
-      runCliJson(['orchestration', 'inbox', '--pending-questions', '--full', '--json'], warnings, 'pending questions')
+      settings.includeWorkerQuestions
+        ? runCliJson(['orchestration', 'inbox', '--pending-questions', '--full', '--json'], warnings, 'pending questions')
+        : Promise.resolve(null)
     ])
 
     for (const botName of targetBots) {
@@ -619,30 +705,6 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
     return parseSlotOutput(res.stdout, settings.maxSlots, true)
   }
 
-  function mergeAgents(primary: HudWorkspaceAgent[], secondary: HudWorkspaceAgent[]): HudWorkspaceAgent[] {
-    const byKey = new Map<string, HudWorkspaceAgent>()
-    for (const agent of secondary) {
-      byKey.set(agent.sessionId ?? agent.terminalId ?? agent.id, agent)
-    }
-    for (const agent of primary) {
-      const key = agent.sessionId ?? agent.terminalId ?? agent.id
-      const existing = byKey.get(key)
-      byKey.set(
-        key,
-        existing
-          ? {
-              ...existing,
-              ...agent,
-              lastMessage: agent.lastMessage ?? existing.lastMessage,
-              workspaceName: agent.workspaceName ?? existing.workspaceName,
-              branch: agent.branch ?? existing.branch
-            }
-          : agent
-      )
-    }
-    return [...byKey.values()]
-  }
-
   async function refreshInternal(): Promise<HudSnapshot> {
     try {
       const rawSettings = await orca.settings.get()
@@ -677,7 +739,15 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
     // Surface workspaces marked working/permission even when agents.list omitted them.
     for (const ws of hostData.workspaces) {
       if (!ws.status || ws.status.state === 'inactive') continue
-      if (hintMerged.agents.some((a) => a.workspaceId === ws.id)) continue
+      const wsNameLower = normalizeLower(ws.name)
+      const wsBranchLower = normalizeLower(ws.branch)
+      const alreadyCovered = hintMerged.agents.some(
+        (a) =>
+          a.workspaceId === ws.id ||
+          (wsNameLower !== null && normalizeLower(a.workspaceName) === wsNameLower) ||
+          (wsBranchLower !== null && normalizeLower(a.branch) === wsBranchLower)
+      )
+      if (alreadyCovered) continue
       if (ws.status.state === 'working' || ws.status.state === 'permission') {
         const wsIssueKey = extractIssueKey(ws.name, ws.branch)
         hintMerged.agents.push({
@@ -718,7 +788,9 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
 
     const next: HudSnapshot = {
       updatedAt: now(),
-      summary: buildSummary(sortedItems, sortedAgents, enrichedSlots, linked.questions),
+      summary: buildSummary(sortedItems, sortedAgents, enrichedSlots, linked.questions, {
+        includeWorkerQuestions: settings.includeWorkerQuestions
+      }),
       items: sortedItems,
       questions: [...linked.questions].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)),
       agents: sortedAgents,
@@ -729,7 +801,8 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
         botFilter: settings.botFilter,
         stallThresholdMinutes: settings.stallThresholdMinutes,
         maxSlots: settings.maxSlots,
-        issueUrlTemplate: settings.issueUrlTemplate
+        issueUrlTemplate: settings.issueUrlTemplate,
+        includeWorkerQuestions: settings.includeWorkerQuestions
       }
     }
 
@@ -849,7 +922,8 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
           (a) =>
             (payload.terminalId && a.terminalId === payload.terminalId) ||
             (payload.sessionId && a.sessionId === payload.sessionId) ||
-            a.id === targetId
+            a.id === targetId ||
+            (wsId && a.id === `ws:${wsId}`)
         )
         const nextAgents = [...agents]
         if (idx >= 0) {

@@ -112,7 +112,7 @@ test('parses structured bot-item questions from item history', () => {
                 {
                   prompt: 'Approve the production update?',
                   options: [
-                    { label: 'Normalize in place' },
+                    { label: 'Normalize in place', detail: 'Keeps existing IDs intact' },
                     { label: 'Archive the original' },
                     { label: 'Hold off for review' }
                   ],
@@ -120,7 +120,7 @@ test('parses structured bot-item questions from item history', () => {
                 },
                 {
                   prompt: 'Handle the linked program?',
-                  options: [{ label: 'Leave untouched' }, { label: 'Draft fixes' }],
+                  options: ['Leave untouched | No follow-up changes', 'Draft fixes'],
                   recommended: 0
                 }
               ]
@@ -134,8 +134,11 @@ test('parses structured bot-item questions from item history', () => {
   assert.equal(question.context, 'Normalize the mixed-language scorecard in place while preserving the English twin.')
   assert.equal(question.prompts.length, 2)
   assert.equal(question.prompts[0].options[0].label, 'Normalize in place')
+  assert.equal(question.prompts[0].options[0].detail, 'Keeps existing IDs intact')
   assert.equal(question.prompts[0].options[0].recommended, true)
   assert.equal(question.prompts[0].options[1].recommended, false)
+  assert.equal(question.prompts[1].options[0].label, 'Leave untouched')
+  assert.equal(question.prompts[1].options[0].detail, 'No follow-up changes')
   assert.equal(question.prompts[1].options[0].recommended, true)
 })
 

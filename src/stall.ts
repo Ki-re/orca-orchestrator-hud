@@ -99,28 +99,24 @@ export function buildSummary(
   items: readonly HudItem[],
   agents: readonly HudWorkspaceAgent[],
   slots: HudSlotPool,
-  questions: readonly HudQuestion[] = []
+  questions: readonly HudQuestion[] = [],
+  options: { includeWorkerQuestions?: boolean } = {}
 ): HudSummary {
+  const includeWorkerQuestions = options.includeWorkerQuestions ?? false
   const inputItems = items.filter(needsInput)
-  const unlinkedQuestions = questions.filter((question) => !question.itemId)
+  const unlinkedQuestions = includeWorkerQuestions ? questions.filter((question) => !question.itemId) : []
   const inputAgents = agents.filter((agent) => agent.state === 'blocked' || agent.state === 'needs-input')
-  const unmatchedInputAgents = inputAgents.filter(
-    (agent) => !inputItems.some((item) => itemMatchesAgent(item, agent))
-  )
+  const unmatchedInputAgents = includeWorkerQuestions
+    ? inputAgents.filter((agent) => !inputItems.some((item) => itemMatchesAgent(item, agent)))
+    : []
   const needsYou = inputItems.length + unlinkedQuestions.length + unmatchedInputAgents.length
-  const inProgress = items.filter((item) => item.status === 'in-progress' && !needsInput(item)).length
-  const waiting = items.filter((item) => item.status === 'waiting' && item.scheduledFor == null).length
-  const queued = items.filter((item) => item.status === 'planned').length
-  const scheduledItems = items.filter((item) => item.status === 'waiting' && item.scheduledFor != null)
-  const unmatchedScheduledAgents = agents.filter(
-    (agent) => agent.state === 'scheduled' && !scheduledItems.some((item) => itemMatchesAgent(item, agent))
-  )
-  const scheduled = scheduledItems.length + unmatchedScheduledAgents.length
   const stalledItems = items.filter((item) => item.stalled).length
+  const inProgress = items.filter((item) => !item.stalled && !needsInput(item) && item.status === 'in-progress').length
+  const waiting = items.filter((item) => !item.stalled && !needsInput(item) && item.status === 'waiting' && item.scheduledFor == null).length
+  const scheduled = items.filter((item) => !item.stalled && !needsInput(item) && item.status === 'waiting' && item.scheduledFor != null).length
+  const queued = items.filter((item) => !item.stalled && !needsInput(item) && item.status === 'planned').length
   const working = agents.filter((agent) => agent.state === 'working').length
-  const blockedAgents = agents.filter(
-    (agent) => agent.state === 'blocked' || agent.state === 'needs-input' || agent.state === 'waiting'
-  ).length
+  const blockedAgents = inputAgents.length
   return {
     needsYou,
     inProgress,
@@ -140,7 +136,8 @@ export function formatStatusBar(summary: HudSummary): StatusBarView {
   const parts: string[] = []
   if (summary.stalled > 0) parts.push(`${summary.stalled} stalled`)
   if (summary.needsYou > 0) parts.push(`${summary.needsYou} needs input`)
-  if (summary.working > 0) parts.push(`${summary.working} working`)
+  if (summary.inProgress > 0) parts.push(`${summary.inProgress} ${summary.inProgress === 1 ? 'task' : 'tasks'}`)
+  if (summary.working > 0) parts.push(`${summary.working} ${summary.working === 1 ? 'agent' : 'agents'}`)
   if (summary.waiting > 0) parts.push(`${summary.waiting} waiting`)
   if (summary.queued > 0) parts.push(`${summary.queued} queued`)
   if (summary.scheduled > 0) parts.push(`${summary.scheduled} scheduled`)
@@ -153,14 +150,14 @@ export function formatStatusBar(summary: HudSummary): StatusBarView {
   const text = parts.length > 0 ? clamp(parts.join(' · '), 64) : 'HUD: idle'
   let tone: StatusBarView['tone'] = 'neutral'
   if (summary.stalled > 0) tone = 'danger'
-  else if (summary.needsYou > 0 || summary.blockedAgents > 0) tone = 'warning'
-  else if (summary.working > 0) tone = 'success'
+  else if (summary.needsYou > 0) tone = 'warning'
+  else if (summary.inProgress > 0 || summary.working > 0) tone = 'success'
 
   const tooltipLines = [
     'Orchestrator HUD — click to open',
-    `Needs input: ${summary.needsYou} · In progress: ${summary.inProgress} · Waiting: ${summary.waiting}`,
-    `Queued: ${summary.queued} · Scheduled: ${summary.scheduled}`,
-    `Active agents: ${summary.working} working · ${summary.agentsNeedingInput} need input · ${summary.stalled} stalled`
+    `Tasks: ${summary.needsYou} needs input · ${summary.inProgress} active · ${summary.waiting} waiting`,
+    `Queued: ${summary.queued} · Scheduled: ${summary.scheduled} · Stalled: ${summary.stalled}`,
+    `Agents: ${summary.working} working · ${summary.agentsNeedingInput} awaiting reply`
   ]
   if (summary.maxSlots > 0 || summary.slotsRunning > 0) {
     const slotText =
@@ -194,12 +191,18 @@ export function formatVerdict(summary: HudSummary, items: readonly HudItem[]): s
     const noun = summary.needsYou === 1 ? 'decision' : 'decisions'
     return `${summary.needsYou} ${noun} waiting on you`
   }
-  if (summary.working > 0) {
-    const noun = summary.working === 1 ? 'agent' : 'agents'
-    const base = `Active · ${summary.working} ${noun} running`
+  if (summary.inProgress > 0 || summary.working > 0) {
     const waiting = summary.waiting > 0 ? ` · ${summary.waiting} waiting on review` : ''
     const scheduled = summary.scheduled > 0 ? ` · ${summary.scheduled} scheduled` : ''
-    return `${base}${waiting}${scheduled}`
+    const taskNoun = summary.inProgress === 1 ? 'task' : 'tasks'
+    const agentNoun = summary.working === 1 ? 'agent' : 'agents'
+    if (summary.inProgress > 0 && summary.working > 0) {
+      return `Active · ${summary.inProgress} ${taskNoun} · ${summary.working} ${agentNoun} running${waiting}${scheduled}`
+    }
+    if (summary.working > 0) {
+      return `Active · ${summary.working} ${agentNoun} running${waiting}${scheduled}`
+    }
+    return `Active · ${summary.inProgress} ${taskNoun} in progress${waiting}${scheduled}`
   }
   if (summary.scheduled > 0) {
     const noun = summary.scheduled === 1 ? 'item' : 'items'

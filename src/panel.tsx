@@ -230,7 +230,9 @@ function headerStatusBadge(snap: HudSnapshot): { label: string; tone: Tone } {
   const { summary } = snap
   if (summary.stalled > 0) return { label: `${summary.stalled} stalled`, tone: 'danger' }
   if (summary.needsYou > 0) return { label: `${summary.needsYou} needs input`, tone: 'warning' }
-  if (summary.working > 0) return { label: `${summary.working} active`, tone: 'success' }
+  if (summary.inProgress > 0) return { label: `${summary.inProgress} ${summary.inProgress === 1 ? 'task' : 'tasks'}`, tone: 'success' }
+  if (summary.working > 0) return { label: `${summary.working} ${summary.working === 1 ? 'agent' : 'agents'}`, tone: 'success' }
+  if (summary.waiting + summary.scheduled > 0) return { label: `${summary.waiting + summary.scheduled} waiting`, tone: 'neutral' }
   if (summary.queued > 0) return { label: `${summary.queued} queued`, tone: 'accent' }
   return { label: 'Idle', tone: 'neutral' }
 }
@@ -314,6 +316,11 @@ function SummaryStrip({ snap }: { snap: HudSnapshot }) {
   const hasSlotCap = summary.maxSlots > 0
   const slotsFull = hasSlotCap && summary.slotsRunning >= summary.maxSlots
   const pct = hasSlotCap ? Math.min(100, Math.round((summary.slotsRunning / summary.maxSlots) * 100)) : 0
+  const waitingTotal = summary.waiting + summary.scheduled
+  const showAgentsRow = snap.agents.length > 0 || summary.working > 0
+  const agentParts = [`${summary.working} working`]
+  if (summary.agentsNeedingInput > 0) agentParts.push(`${summary.agentsNeedingInput} awaiting reply`)
+  if (snap.agents.length > summary.working) agentParts.push(`${snap.agents.length} total`)
   return (
     <Box border radius="lg" padding="sm" background="card" gap="xs">
       <Grid columns={4} gap="sm">
@@ -331,14 +338,14 @@ function SummaryStrip({ snap }: { snap: HudSnapshot }) {
         </Stack>
         <Stack gap="none">
           <Text size="xs" muted>
-            Working
+            Active tasks
           </Text>
           <Text
             size="md"
             weight="semibold"
-            tone={summary.working > 0 ? 'success' : 'neutral'}
+            tone={summary.inProgress > 0 ? 'success' : 'neutral'}
           >
-            {summary.working}
+            {summary.inProgress}
           </Text>
         </Stack>
         <Stack gap="none">
@@ -346,7 +353,7 @@ function SummaryStrip({ snap }: { snap: HudSnapshot }) {
             Waiting
           </Text>
           <Text size="md" weight="semibold">
-            {summary.waiting}
+            {waitingTotal}
           </Text>
         </Stack>
         <Stack gap="none">
@@ -362,6 +369,19 @@ function SummaryStrip({ snap }: { snap: HudSnapshot }) {
           </Text>
         </Stack>
       </Grid>
+      {showAgentsRow ? (
+        <Stack gap="xs">
+          <Separator />
+          <Row justify="between" align="center">
+            <Text size="xs" muted>
+              Agents
+            </Text>
+            <Text size="xs" weight="medium" tone={summary.working > 0 ? 'success' : 'neutral'}>
+              {agentParts.join(' · ')}
+            </Text>
+          </Row>
+        </Stack>
+      ) : null}
       {hasSlotCap ? (
         <Stack gap="xs">
           <Separator />
@@ -445,6 +465,17 @@ function ItemQuestionView({ item }: { item: HudItem }) {
               )
             )}
           </Row>
+          {prompt.options.some((option) => Boolean(option.detail)) ? (
+            <Stack gap="none">
+              {prompt.options
+                .filter((option) => Boolean(option.detail))
+                .map((option) => (
+                  <Text key={`${option.label}-detail`} size="xs" muted>
+                    {`• ${option.label}${option.recommended ? ' (recommended)' : ''} — ${option.detail}`}
+                  </Text>
+                ))}
+            </Stack>
+          ) : null}
         </Stack>
       ))}
       {item.chatId ? (
@@ -719,7 +750,9 @@ function TasksTab({ snap }: { snap: HudSnapshot }) {
           title={snap.items.length === 0 && (snap.questions ?? []).length === 0 ? 'No open tasks' : 'No matching tasks'}
           description={
             snap.items.length === 0 && (snap.questions ?? []).length === 0
-              ? 'Open bot tasks and pending agent questions appear here.'
+              ? snap.settings.includeWorkerQuestions
+                ? 'Open bot tasks and pending agent questions appear here.'
+                : 'Open bot tasks appear here.'
               : 'Clear the search or reset the status filter to see all tasks.'
           }
         >

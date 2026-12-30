@@ -144,7 +144,7 @@ const sampleSnapshot: HudSnapshot = {
     }
   ],
   warnings: [],
-  settings: { botFilter: 'Coordinator', stallThresholdMinutes: 25, maxSlots: 6, issueUrlTemplate: 'https://linear.app/acme/issue/{key}' }
+  settings: { botFilter: 'Coordinator', stallThresholdMinutes: 25, maxSlots: 6, issueUrlTemplate: 'https://linear.app/acme/issue/{key}', includeWorkerQuestions: false }
 }
 
 let view: TestPanel | undefined
@@ -185,8 +185,10 @@ test('renders attention-first tasks, filters with recovery, cross-tab stall bann
   })
   view = await mount(panel, { host })
 
-  // Top attention banner and live verdict are both rendered cleanly.
+  // Top attention banner, task KPIs, separate Agents row, and live verdict are rendered cleanly.
   assert.ok(view.find({ text: '1 stalled (35m) · 1 waiting on you' }))
+  assert.ok(view.find({ text: 'Active tasks' }))
+  assert.ok(view.find({ text: '1 working' }))
   assert.ok(view.find({ text: 'Review' }))
   assert.ok(view.find({ text: 'Needs attention (2)' }))
   assert.ok(view.find({ text: 'APP-101 Fix retry backoff' }))

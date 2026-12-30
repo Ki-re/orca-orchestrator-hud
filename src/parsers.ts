@@ -251,13 +251,24 @@ function parseQuestionCandidate(candidate: unknown): HudItemQuestion | null {
     const rawOptions = Array.isArray(prompt.options) ? prompt.options : Array.isArray(prompt.choices) ? prompt.choices : []
     const options = rawOptions.flatMap((option, index) => {
       const optionRec = asRecord(option)
-      const label = asString(option) ?? asString(optionRec?.label) ?? asString(optionRec?.text) ?? asString(optionRec?.title)
-      if (!label) return []
+      const rawLabel = asString(option) ?? asString(optionRec?.label) ?? asString(optionRec?.text) ?? asString(optionRec?.title)
+      if (!rawLabel) return []
+      let label = rawLabel
+      let detail = asString(optionRec?.detail) ?? asString(optionRec?.description) ?? asString(optionRec?.hint)
+      if (!detail && rawLabel.includes(' | ')) {
+        const sepIdx = rawLabel.indexOf(' | ')
+        const head = rawLabel.slice(0, sepIdx).trim()
+        const tail = rawLabel.slice(sepIdx + 3).trim()
+        if (head && tail) {
+          label = head
+          detail = tail
+        }
+      }
       const recommended =
         optionRec?.recommended === true ||
         (typeof prompt.recommended === 'number' && prompt.recommended === index) ||
-        (typeof prompt.recommended === 'string' && prompt.recommended === label)
-      return [{ label, recommended }]
+        (typeof prompt.recommended === 'string' && (prompt.recommended === label || prompt.recommended === rawLabel))
+      return [{ label, detail, recommended }]
     })
     return [{ prompt: text, options }]
   })

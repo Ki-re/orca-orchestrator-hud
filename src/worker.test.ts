@@ -79,6 +79,7 @@ test('controller merges bot items, slots, stall notifications, and live agent ev
         stallThresholdMinutes: 25,
         notifyOnStall: true,
         notifyOnNeedsYou: true,
+        includeWorkerQuestions: true,
         slotCommand: 'slots-cli status',
         slotWorkingDir: '/tmp/slots',
         maxSlots: 4,
@@ -313,5 +314,236 @@ test('controller merges bot items, slots, stall notifications, and live agent ev
   assert.ok(statusCalls.length > 0)
   assert.ok(posted.length > 0)
 
+  controller.dispose()
+})
+
+test('defaults to Dispatcher-only Needs input and ignores internal worker questions and blocked agents', async () => {
+  let inboxCalled = false
+  const notifyCalls: unknown[] = []
+  const statusCalls: Array<{ tone?: string }> = []
+  const mockOrca = {
+    api: { major: 1, minor: 10 },
+    grantedCapabilities: [],
+    log: () => {},
+    storage: {
+      get: async () => null,
+      set: async () => {},
+      delete: async () => {},
+      keys: async () => [],
+      onDidChange: () => ({ dispose() {} })
+    },
+    settings: {
+      get: async () => ({
+        botFilter: 'Dispatcher',
+        pollIntervalSeconds: 60,
+        stallThresholdMinutes: 25,
+        notifyOnStall: true,
+        notifyOnNeedsYou: true,
+        slotCommand: '',
+        slotWorkingDir: '',
+        maxSlots: 0,
+        issueUrlTemplate: ''
+      }),
+      set: async () => {},
+      onDidChange: () => ({ dispose() {} })
+    },
+    secrets: { get: async () => null, set: async () => {}, delete: async () => {} },
+    commands: { register: () => ({ dispose() {} }) },
+    events: { on: () => ({ dispose() {} }) },
+    hooks: { on: () => ({ dispose() {} }) },
+    panels: { handle: () => ({ dispose() {} }), post: () => {} },
+    host: {
+      has: () => true,
+      call: async (method: string, params?: unknown) => {
+        if (method === 'workspace.list') return { workspaces: [], truncated: false }
+        if (method === 'agents.list') return { agents: [] }
+        if (method === 'automation.list') return { automations: [], truncated: false }
+        if (method === 'agent.listSessions') return { sessions: [], truncated: false }
+        if (method === 'notifications.show') {
+          notifyCalls.push(params)
+          return { delivered: true }
+        }
+        if (method === 'statusBar.update') {
+          statusCalls.push(params as { tone?: string })
+          return { ok: true }
+        }
+        return { ok: true }
+      }
+    }
+  } as unknown as Parameters<typeof createWorkerController>[0]
+
+  const baseRunner = fakeRunner({
+    'bot item list': {
+      ok: true,
+      stdout: JSON.stringify({
+        ok: true,
+        result: {
+          items: [{ number: 1, title: 'APP-1 Active ticket', status: 'in-progress', updatedAt: NOW - 2 * MIN }]
+        }
+      })
+    },
+    'worktree ps': { ok: true, stdout: JSON.stringify({ ok: true, result: { worktrees: [] } }) },
+    'agent list': {
+      ok: true,
+      stdout: JSON.stringify({
+        ok: true,
+        result: {
+          agents: [{ orcaSessionId: 's-1', title: 'APP-1 lead', agent: 'claude', state: 'blocked', updatedAt: NOW - MIN }]
+        }
+      })
+    },
+    'automations list': { ok: true, stdout: JSON.stringify({ ok: true, result: { automations: [] } }) },
+    'orchestration inbox': {
+      ok: true,
+      stdout: JSON.stringify({
+        ok: true,
+        result: {
+          messages: [
+            { id: 'msg-internal', type: 'question', question_status: 'pending', subject: 'Lead ask', body: 'Routine check' }
+          ]
+        }
+      })
+    }
+  })
+
+  const runner: CommandRunner = async (file, args, options) => {
+    if (args[0] === 'orchestration' && args[1] === 'inbox') inboxCalled = true
+    return baseRunner(file, args, options)
+  }
+
+  const controller = createWorkerController(mockOrca, {
+    runner,
+    cliPath: 'orca-test',
+    now: () => NOW,
+    enablePolling: false
+  })
+  const snap = await controller.refresh()
+  assert.equal(inboxCalled, false)
+  assert.deepEqual(snap.questions, [])
+  assert.deepEqual(snap.items[0].questionIds, [])
+  assert.equal(snap.summary.needsYou, 0)
+  assert.equal(snap.summary.inProgress, 1)
+  assert.equal(snap.settings.includeWorkerQuestions, false)
+  assert.equal(notifyCalls.length, 0)
+  assert.equal(statusCalls[statusCalls.length - 1]?.tone, 'success')
+  controller.dispose()
+})
+
+test('deduplicates agents across CLI, host API, and workspace status without collapsing parallel workers', async () => {
+  const mockOrca = {
+    api: { major: 1, minor: 10 },
+    grantedCapabilities: [],
+    log: () => {},
+    storage: {
+      get: async () => null,
+      set: async () => {},
+      delete: async () => {},
+      keys: async () => [],
+      onDidChange: () => ({ dispose() {} })
+    },
+    settings: {
+      get: async () => ({
+        botFilter: 'Dispatcher',
+        pollIntervalSeconds: 60,
+        stallThresholdMinutes: 25,
+        notifyOnStall: false,
+        notifyOnNeedsYou: false,
+        slotCommand: '',
+        slotWorkingDir: '',
+        maxSlots: 0,
+        issueUrlTemplate: ''
+      }),
+      set: async () => {},
+      onDidChange: () => ({ dispose() {} })
+    },
+    secrets: { get: async () => null, set: async () => {}, delete: async () => {} },
+    commands: { register: () => ({ dispose() {} }) },
+    events: { on: () => ({ dispose() {} }) },
+    hooks: { on: () => ({ dispose() {} }) },
+    panels: { handle: () => ({ dispose() {} }), post: () => {} },
+    host: {
+      has: () => true,
+      call: async (method: string) => {
+        if (method === 'workspace.list') {
+          return {
+            workspaces: [
+              {
+                id: 'ws-1',
+                kind: 'worktree',
+                name: 'slot-1',
+                path: '/tmp/s1',
+                branch: 'dev/app-1',
+                hostId: 'local',
+                status: { state: 'working', lastActivityAt: NOW - MIN }
+              }
+            ],
+            truncated: false
+          }
+        }
+        if (method === 'agents.list') {
+          return {
+            agents: [
+              {
+                terminalId: 't-1',
+                agent: 'claude',
+                title: 'APP-1 lead',
+                state: 'working',
+                stateStartedAt: NOW - 2 * MIN
+              }
+            ]
+          }
+        }
+        if (method === 'automation.list') return { automations: [], truncated: false }
+        if (method === 'agent.listSessions') return { sessions: [], truncated: false }
+        return { ok: true }
+      }
+    }
+  } as unknown as Parameters<typeof createWorkerController>[0]
+
+  const runner = fakeRunner({
+    'bot item list': { ok: true, stdout: JSON.stringify({ ok: true, result: { items: [] } }) },
+    'worktree ps': { ok: true, stdout: JSON.stringify({ ok: true, result: { worktrees: [] } }) },
+    'agent list': {
+      ok: true,
+      stdout: JSON.stringify({
+        ok: true,
+        result: {
+          agents: [
+            {
+              orcaSessionId: 'sess-1',
+              terminalId: 't-1',
+              workspace: 'slot-1',
+              branch: 'dev/app-1',
+              agent: 'claude',
+              title: 'APP-1 lead',
+              state: 'working',
+              updatedAt: NOW - 2 * MIN
+            },
+            {
+              orcaSessionId: 'sess-2',
+              terminalId: 't-2',
+              workspace: 'slot-1',
+              branch: 'dev/app-1',
+              agent: 'antigravity',
+              title: 'APP-1 worker A',
+              state: 'working',
+              updatedAt: NOW - MIN
+            }
+          ]
+        }
+      })
+    },
+    'automations list': { ok: true, stdout: JSON.stringify({ ok: true, result: { automations: [] } }) }
+  })
+
+  const controller = createWorkerController(mockOrca, {
+    runner,
+    cliPath: 'orca-test',
+    now: () => NOW,
+    enablePolling: false
+  })
+  const snap = await controller.refresh()
+  assert.equal(snap.agents.length, 2)
+  assert.equal(snap.summary.working, 2)
   controller.dispose()
 })
