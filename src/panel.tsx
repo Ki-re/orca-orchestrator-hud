@@ -100,6 +100,26 @@ function itemLabel(item: HudItem): string {
   return 'Queued'
 }
 
+function resolveAgentLogo(agent: string | null | undefined): { src: string; alt: string } | null {
+  const normalized = (agent ?? '').trim().toLowerCase()
+  if (!normalized) return null
+  if (normalized.includes('claude') || normalized.includes('anthropic')) {
+    return { src: 'assets/claude.png', alt: 'Claude' }
+  }
+  if (normalized.includes('antigravity') || normalized === 'agy') {
+    return { src: 'assets/antigravity.png', alt: 'Antigravity' }
+  }
+  return null
+}
+
+function AgentBrandBadge({ agent, enabled = true }: { agent: string; enabled?: boolean }) {
+  const logo = resolveAgentLogo(agent)
+  if (logo) {
+    return <Image src={logo.src} alt={logo.alt} size="xs" fit="contain" />
+  }
+  return <Badge tone={enabled ? 'accent' : 'neutral'}>{agent}</Badge>
+}
+
 function agentTone(agent: HudWorkspaceAgent): Tone {
   if (agent.stalled) return 'danger'
   if (agent.state === 'blocked' || agent.state === 'needs-input' || agent.state === 'waiting') return 'warning'
@@ -918,7 +938,7 @@ function AgentsTab({ snap }: { snap: HudSnapshot }) {
                       {agentLabel(agent)}
                     </Badge>
                     {agent.agent ? (
-                      <Badge tone="accent">{agent.agent}</Badge>
+                      <AgentBrandBadge agent={agent.agent} />
                     ) : null}
                     {tokenText ? (
                       <Text size="xs" muted>
@@ -1137,7 +1157,7 @@ function SchedulesTab({ snap }: { snap: HudSnapshot }) {
                   {auto.name}
                 </Text>
               </Row>
-              <Badge tone={auto.enabled ? 'accent' : 'neutral'}>{auto.agent}</Badge>
+              <AgentBrandBadge agent={auto.agent} enabled={auto.enabled} />
             </Row>
             <Row justify="between" align="center" gap="xs">
               <Code>{auto.schedule ?? 'One shot'}</Code>
@@ -1189,7 +1209,7 @@ function WatchersTab({ snap }: { snap: HudSnapshot }) {
                     {auto.name}
                   </Text>
                 </Row>
-                <Badge tone={auto.enabled ? 'accent' : 'neutral'}>{auto.agent}</Badge>
+                <AgentBrandBadge agent={auto.agent} enabled={auto.enabled} />
               </Row>
               <Row justify="between" align="center" gap="xs" wrap>
                 <Row gap="xs" wrap>

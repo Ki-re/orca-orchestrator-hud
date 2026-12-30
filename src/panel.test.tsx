@@ -317,12 +317,21 @@ test('separates queued and scheduled work, answers questions, and lists PR watch
         ...sampleSnapshot.automations[0],
         id: 'watch-1',
         name: 'PR acme/api#88',
+        agent: 'antigravity',
         kind: 'watcher',
         trigger: 'ci finished · review',
         schedule: null,
         nextRunAt: null,
         lastRunAt: null,
         deadlineAt: NOW + 60 * 60_000
+      },
+      {
+        ...sampleSnapshot.automations[0],
+        id: 'auto-2',
+        name: 'Fallback lint check',
+        agent: 'opencode',
+        kind: 'schedule',
+        schedule: '0 8 * * *'
       }
     ]
   }
@@ -358,10 +367,13 @@ test('separates queued and scheduled work, answers questions, and lists PR watch
   await view.select({ label: 'HUD sections' }, 'watchers')
   assert.ok(view.find({ text: '1 enabled · 0 paused' }))
   assert.ok(view.find({ text: 'PR acme/api#88' }))
+  assert.ok(view.findAll({ type: 'Image' }).some((el) => el.props.alt === 'Antigravity' && el.props.src === 'assets/antigravity.png'))
   assert.ok(view.find({ text: 'ci finished' }))
   assert.ok(view.find({ text: 'review' }))
   await view.select({ label: 'HUD sections' }, 'automations')
   assert.ok(view.find({ text: 'Weekday EOD digest' }))
+  assert.ok(view.findAll({ type: 'Image' }).some((el) => el.props.alt === 'Claude' && el.props.src === 'assets/claude.png'))
+  assert.ok(view.find({ text: 'opencode' }))
   assert.ok(view.find({ text: '0 18 * * 1-5' }))
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
