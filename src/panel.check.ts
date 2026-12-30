@@ -241,6 +241,56 @@ export default defineCheck({
       'hud.refresh': () => busySnapshot
     }
   },
+  questions: {
+    requests: {
+      'hud.snapshot': () => ({
+        ...busySnapshot,
+        summary: { ...busySnapshot.summary, needsYou: 2 },
+        items: [
+          busySnapshot.items[0],
+          {
+            ...busySnapshot.items[1],
+            chatId: 'chat-2',
+            itemQuestion: {
+              context: 'Normalize the mixed-language scorecard in place while preserving the existing English twin. The draft translates the judge prompt, schema keys, and enum values while keeping IDs and weights unchanged. It also uploads the English HTML page and verifies the resulting hash. Full implementation notes are available in the collapsed context.',
+              prompts: [
+                {
+                  prompt: 'Approve the production update?',
+                  options: [
+                    { label: 'Normalize in place', recommended: true },
+                    { label: 'Hold for review', recommended: false }
+                  ]
+                },
+                {
+                  prompt: 'Handle the linked program?',
+                  options: [
+                    { label: 'Leave untouched', recommended: true },
+                    { label: 'Draft fixes', recommended: false }
+                  ]
+                }
+              ]
+            }
+          },
+          busySnapshot.items[2]
+        ],
+        questions: [
+          {
+            id: 'msg-1',
+            sender: 'ctx_abc123',
+            subject: 'Question',
+            body: `Approve the rollout?\n\n${'Detailed implementation notes. '.repeat(12)}`,
+            options: ['Approve', 'Hold'],
+            runId: 'run-1',
+            taskId: 'task-1',
+            dispatchId: 'ctx_abc123',
+            itemId: null,
+            createdAt: NOW - 60_000
+          }
+        ]
+      }),
+      'hud.refresh': () => busySnapshot
+    }
+  },
   hostError: {
     requests: {
       'hud.snapshot': () => {
