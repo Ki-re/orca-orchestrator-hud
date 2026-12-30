@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "orchestrator-hud",
   "name": "Orchestrator HUD",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Live status bar pill, bot-item control room, fleet activity monitor, stall detector, and optional slot-pool watcher for Orca bots and coding agents.",
   "author": {
     "name": "Erik Batiste",
