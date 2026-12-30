@@ -51,6 +51,7 @@ test('controller merges bot items, slots, stall notifications, and live agent ev
   const statusCalls: unknown[] = []
   const notifyCalls: unknown[] = []
   const focusCalls: unknown[] = []
+  const slotCalls: Array<{ cwd?: string; timeoutMs?: number }> = []
   const storage = new Map<string, unknown>()
   const requestHandlers = new Map<string, (input: unknown, ctx: unknown) => Promise<unknown>>()
   const eventHandlers = new Map<string, (payload: unknown) => void>()
@@ -78,7 +79,7 @@ test('controller merges bot items, slots, stall notifications, and live agent ev
         notifyOnStall: true,
         notifyOnNeedsYou: true,
         slotCommand: 'slots-cli status',
-        slotWorkingDir: '',
+        slotWorkingDir: '/tmp/slots',
         maxSlots: 4,
         issueUrlTemplate: 'https://linear.app/acme/issue/{key}'
       }),
@@ -141,7 +142,7 @@ test('controller merges bot items, slots, stall notifications, and live agent ev
     }
   } as unknown as Parameters<typeof createWorkerController>[0]
 
-  const runner = fakeRunner({
+  const baseRunner = fakeRunner({
     'bot item list': {
       ok: true,
       stdout: JSON.stringify({
@@ -184,6 +185,10 @@ test('controller merges bot items, slots, stall notifications, and live agent ev
       stdout: 'SLOT  STATUS   HOLDER  TASK\ns1    running  alice   APP-1\ns2    stopped  -       -'
     }
   })
+  const runner: CommandRunner = async (file, args, options) => {
+    if (file === 'slots-cli') slotCalls.push({ cwd: options?.cwd, timeoutMs: options?.timeoutMs })
+    return baseRunner(file, args, options)
+  }
 
   const controller = createWorkerController(mockOrca, {
     runner,
@@ -202,6 +207,7 @@ test('controller merges bot items, slots, stall notifications, and live agent ev
   assert.equal(first.items[1].issueUrl, 'https://linear.app/acme/issue/APP-2/explicit-slug')
   assert.equal(first.slots.rows[0].issueKey, 'APP-1')
   assert.equal(first.slots.rows[0].issueUrl, 'https://linear.app/acme/issue/APP-1')
+  assert.deepEqual(slotCalls, [{ cwd: '/tmp/slots', timeoutMs: 30_000 }])
   assert.equal(notifyCalls.length, 2)
 
   // Second refresh must deduplicate existing stall/needs-you alerts.

@@ -524,7 +524,7 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
       return emptySlotPool(settings.maxSlots, true, 'Slot command is empty.')
     }
     const cwd = settings.slotWorkingDir ? expandHome(settings.slotWorkingDir) : undefined
-    const res = await runner(parts[0], parts.slice(1), { cwd, timeoutMs: 8000 })
+    const res = await runner(parts[0], parts.slice(1), { cwd, timeoutMs: 30_000 })
     if (!res.ok) {
       const msg = res.error ?? 'Failed to run slot status command.'
       warnings.push(`slots: ${msg}`)
