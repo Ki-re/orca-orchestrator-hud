@@ -140,6 +140,38 @@ test('parses structured bot-item questions from item history', () => {
   assert.equal(question.prompts[1].options[0].label, 'Leave untouched')
   assert.equal(question.prompts[1].options[0].detail, 'No follow-up changes')
   assert.equal(question.prompts[1].options[0].recommended, true)
+
+  const shadowed = parseBotItemQuestion({
+    ok: true,
+    result: {
+      item: { question: { text: 'Choose rollout mode?' } },
+      events: [
+        {
+          data: {
+            ask: {
+              context: 'Rollout context',
+              questions: [{ prompt: 'Rollout mode?', recommended: 0, options: ['Soft warn | Log first', 'Hard block'] }]
+            }
+          }
+        }
+      ]
+    }
+  })
+  assert.equal(shadowed?.prompts.length, 1)
+  assert.equal(shadowed?.prompts[0].options.length, 2)
+  assert.equal(shadowed?.prompts[0].options[0].detail, 'Log first')
+
+  const flat = parseBotItemQuestion({
+    ok: true,
+    result: {
+      item: {
+        question: { prompt: 'Proceed?', recommended: 1, options: ['Hold', 'Ship | Deploy to staging'] }
+      }
+    }
+  })
+  assert.equal(flat?.prompts.length, 1)
+  assert.equal(flat?.prompts[0].options[1].recommended, true)
+  assert.equal(flat?.prompts[0].options[1].detail, 'Deploy to staging')
 })
 
 test('separates PR watchers from recurring and one-time schedules', () => {

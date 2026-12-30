@@ -233,6 +233,36 @@ function latestCommentText(rec: Record<string, unknown>): { text: string | null;
   return { text: null, at: null }
 }
 
+function parseSinglePrompt(row: unknown): HudItemQuestion['prompts'][number] | null {
+  const prompt = asRecord(row)
+  if (!prompt) return null
+  const text = asString(prompt.prompt) ?? asString(prompt.question) ?? asString(prompt.label) ?? asString(prompt.title)
+  if (!text) return null
+  const rawOptions = Array.isArray(prompt.options) ? prompt.options : Array.isArray(prompt.choices) ? prompt.choices : []
+  const options = rawOptions.flatMap((option, index) => {
+    const optionRec = asRecord(option)
+    const rawLabel = asString(option) ?? asString(optionRec?.label) ?? asString(optionRec?.text) ?? asString(optionRec?.title)
+    if (!rawLabel) return []
+    let label = rawLabel
+    let detail = asString(optionRec?.detail) ?? asString(optionRec?.description) ?? asString(optionRec?.hint)
+    if (!detail && rawLabel.includes(' | ')) {
+      const sepIdx = rawLabel.indexOf(' | ')
+      const head = rawLabel.slice(0, sepIdx).trim()
+      const tail = rawLabel.slice(sepIdx + 3).trim()
+      if (head && tail) {
+        label = head
+        detail = tail
+      }
+    }
+    const recommended =
+      optionRec?.recommended === true ||
+      (typeof prompt.recommended === 'number' && prompt.recommended === index) ||
+      (typeof prompt.recommended === 'string' && (prompt.recommended === label || prompt.recommended === rawLabel))
+    return [{ label, detail, recommended }]
+  })
+  return { prompt: text, options }
+}
+
 function parseQuestionCandidate(candidate: unknown): HudItemQuestion | null {
   const direct = asRecord(candidate)
   const rec = asRecord(direct?.ask) ?? direct
@@ -242,36 +272,22 @@ function parseQuestionCandidate(candidate: unknown): HudItemQuestion | null {
     ? rec.questions
     : Array.isArray(rec.decisions)
       ? rec.decisions
-      : []
+      : Array.isArray(rec.prompts)
+        ? rec.prompts
+        : []
   const prompts = promptRows.flatMap((entry) => {
-    const prompt = asRecord(entry)
-    if (!prompt) return []
-    const text = asString(prompt.prompt) ?? asString(prompt.question) ?? asString(prompt.label) ?? asString(prompt.title)
-    if (!text) return []
-    const rawOptions = Array.isArray(prompt.options) ? prompt.options : Array.isArray(prompt.choices) ? prompt.choices : []
-    const options = rawOptions.flatMap((option, index) => {
-      const optionRec = asRecord(option)
-      const rawLabel = asString(option) ?? asString(optionRec?.label) ?? asString(optionRec?.text) ?? asString(optionRec?.title)
-      if (!rawLabel) return []
-      let label = rawLabel
-      let detail = asString(optionRec?.detail) ?? asString(optionRec?.description) ?? asString(optionRec?.hint)
-      if (!detail && rawLabel.includes(' | ')) {
-        const sepIdx = rawLabel.indexOf(' | ')
-        const head = rawLabel.slice(0, sepIdx).trim()
-        const tail = rawLabel.slice(sepIdx + 3).trim()
-        if (head && tail) {
-          label = head
-          detail = tail
-        }
-      }
-      const recommended =
-        optionRec?.recommended === true ||
-        (typeof prompt.recommended === 'number' && prompt.recommended === index) ||
-        (typeof prompt.recommended === 'string' && (prompt.recommended === label || prompt.recommended === rawLabel))
-      return [{ label, detail, recommended }]
-    })
-    return [{ prompt: text, options }]
+    const parsed = parseSinglePrompt(entry)
+    return parsed ? [parsed] : []
   })
+
+  // Flat single-question fallback: { prompt/question/text, options/choices, recommended }
+  const flatOptions = Array.isArray(rec.options) ? rec.options : Array.isArray(rec.choices) ? rec.choices : []
+  if (prompts.length === 0 && flatOptions.length > 0) {
+    const promptText = asString(rec.prompt) ?? asString(rec.question) ?? asString(rec.label) ?? asString(rec.title) ?? asString(rec.text) ?? 'Choose an option'
+    const parsed = parseSinglePrompt({ ...rec, prompt: promptText, options: flatOptions })
+    if (parsed) prompts.push(parsed)
+  }
+
   if (!context && prompts.length === 0) return null
   return { context, prompts }
 }
@@ -280,16 +296,61 @@ export function parseBotItemQuestion(raw: unknown): HudItemQuestion | null {
   const root = asRecord(unwrapOrcaEnvelope(raw))
   if (!root) return null
   const item = asRecord(root.item)
-  const direct = parseQuestionCandidate(item?.question ?? root.question ?? root)
-  if (direct) return direct
+  const candidates: unknown[] = [
+    item?.ask,
+    item?.pendingAsk,
+    item?.question,
+    root.ask,
+    root.pendingAsk,
+    root.question,
+    root
+  ]
+
   const events = Array.isArray(root.events) ? root.events : []
   for (let index = events.length - 1; index >= 0; index--) {
     const event = asRecord(events[index])
     const data = asRecord(event?.data)
-    const parsed = parseQuestionCandidate(data?.ask ?? data?.question)
-    if (parsed) return parsed
+    candidates.push(data?.ask, data?.pendingAsk, data?.question, event?.ask, event?.question)
+    const fallbackText = asString(data?.text) ?? asString(event?.text)
+    if (fallbackText) candidates.push({ text: fallbackText })
   }
-  return null
+
+  for (const key of ['comments', 'activity'] as const) {
+    const entries = Array.isArray(root[key]) ? (root[key] as unknown[]) : []
+    for (let index = entries.length - 1; index >= 0; index--) {
+      const entry = asRecord(entries[index])
+      const data = asRecord(entry?.data)
+      candidates.push(entry?.ask, entry?.question, data?.ask, data?.question)
+    }
+  }
+
+  for (const asksSource of [item?.asks, root.asks]) {
+    if (Array.isArray(asksSource)) {
+      for (let index = asksSource.length - 1; index >= 0; index--) {
+        candidates.push(asksSource[index])
+      }
+    }
+  }
+
+  let bestContext: string | null = null
+  let firstWithPrompts: HudItemQuestion | null = null
+
+  for (const candidate of candidates) {
+    const parsed = parseQuestionCandidate(candidate)
+    if (!parsed) continue
+    bestContext ??= parsed.context
+    if (parsed.prompts.length > 0) {
+      if (parsed.prompts.some((prompt) => prompt.options.length > 0)) {
+        return { context: parsed.context ?? bestContext, prompts: parsed.prompts }
+      }
+      firstWithPrompts ??= parsed
+    }
+  }
+
+  if (firstWithPrompts) {
+    return { context: firstWithPrompts.context ?? bestContext, prompts: firstWithPrompts.prompts }
+  }
+  return bestContext ? { context: bestContext, prompts: [] } : null
 }
 
 export function parseBotItems(raw: unknown, defaultBot = 'bot'): HudItem[] {
