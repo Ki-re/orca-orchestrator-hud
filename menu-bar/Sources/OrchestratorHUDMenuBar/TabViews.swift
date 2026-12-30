@@ -164,8 +164,8 @@ private struct TaskEntryView: View {
           .lineLimit(2)
       }
 
-      if item.issueUrl != nil || !item.prUrls.isEmpty || item.chatId != nil {
-        HStack(spacing: 6) {
+      if item.issueUrl != nil || !item.prUrls.isEmpty || item.chatId != nil || item.resumeSessionId != nil || item.workingDirectory != nil {
+        FlowRowLayout(spacing: 6) {
           if let issueUrl = item.issueUrl {
             ActionMiniPill(title: item.issueKey ?? "Ticket", symbolName: "link") {
               model.openExternalURL(issueUrl)
@@ -181,7 +181,16 @@ private struct TaskEntryView: View {
               model.openChat(bot: item.bot, chatId: chatId)
             }
           }
-          Spacer()
+          if let resumeId = item.resumeSessionId, item.chatId == nil {
+            ActionMiniPill(title: "Copy resume", symbolName: "terminal") {
+              model.copyResumeCommand(sessionId: resumeId)
+            }
+          }
+          if let cwd = item.workingDirectory, item.chatId == nil {
+            ActionMiniPill(title: "Folder", symbolName: "folder") {
+              model.openFolder(cwd)
+            }
+          }
         }
       }
 
@@ -241,6 +250,15 @@ private struct ItemQuestionView: View {
                   fullWidth: false
                 ) {
                   model.openChat(bot: item.bot, chatId: chatId)
+                }
+              } else if item.resumeSessionId != nil {
+                VorssaintChip(
+                  title: choice.recommended ? "\(choice.label) ★" : choice.label,
+                  isSelected: choice.recommended,
+                  activeColor: palette.accentBlue,
+                  fullWidth: false
+                ) {
+                  model.copyChoiceText(choice.label)
                 }
               } else {
                 Text(choice.recommended ? "\(choice.label) (recommended)" : choice.label)
@@ -451,6 +469,22 @@ struct AgentsCardView: View {
                     .foregroundStyle(palette.secondaryText)
                     .lineLimit(2)
                 }
+                if agent.resumeSessionId != nil || agent.workingDirectory != nil {
+                  HStack(spacing: 6) {
+                    if let sid = agent.resumeSessionId {
+                      ActionMiniPill(title: "Copy resume", symbolName: "terminal") {
+                        model.copyResumeCommand(sessionId: sid)
+                      }
+                    }
+                    if let cwd = agent.workingDirectory {
+                      ActionMiniPill(title: "Folder", symbolName: "folder") {
+                        model.openFolder(cwd)
+                      }
+                    }
+                    Spacer()
+                  }
+                  .padding(.top, 2)
+                }
               }
             }
           }
@@ -475,6 +509,7 @@ struct AutomationsCardView: View {
   @Environment(\.colorScheme) private var colorScheme
   let automations: [HudAutomation]
   let isWatcher: Bool
+  var sourceMode: HudDataSourceMode = .orca
 
   var body: some View {
     let palette = HudPalette(scheme: colorScheme)
@@ -487,12 +522,13 @@ struct AutomationsCardView: View {
           Text(isWatcher ? "No PR watchers" : "No schedules")
             .font(.system(size: 12.5, weight: .semibold))
             .foregroundStyle(palette.primaryText)
-          Text(isWatcher ? "Event-driven PR automations appear here." : "Recurring and one-time schedules appear here.")
+          Text(emptySubtitle)
             .font(.system(size: 11))
             .foregroundStyle(palette.secondaryText)
+            .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 14)
+        .padding(.vertical, 16)
       } else {
         VStack(alignment: .leading, spacing: 10) {
           ForEach(Array(automations.enumerated()), id: \.element.id) { index, automation in
@@ -546,6 +582,17 @@ struct AutomationsCardView: View {
         }
       }
     }
+  }
+
+  private var emptySubtitle: String {
+    if sourceMode == .claude {
+      return isWatcher
+        ? "Claude Direct tracks local sessions and tasks. Switch to Orca or Both for PR watchers."
+        : "No local Claude schedules found in ~/.claude/schedules. Switch to Orca or Both for Orca automations."
+    }
+    return isWatcher
+      ? "Event-driven PR automations appear here."
+      : "Recurring and one-time schedules appear here."
   }
 }
 
@@ -710,6 +757,27 @@ struct SettingsCardView: View {
 
     VorssaintCard {
       VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 6) {
+          Text("Data source")
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(palette.primaryText)
+          HStack(spacing: 7) {
+            ForEach(HudDataSourceMode.allCases) { mode in
+              VorssaintChip(
+                title: mode.label,
+                isSelected: model.sourceMode == mode
+              ) {
+                model.setSourceMode(mode)
+              }
+            }
+          }
+          Text("Read from Orca, Claude Code directly, or both")
+            .font(.system(size: 10.5))
+            .foregroundStyle(palette.tertiaryText)
+        }
+
+        Divider().overlay(palette.divider)
+
         HStack {
           VStack(alignment: .leading, spacing: 1) {
             Text("Auto-refresh")
@@ -752,11 +820,35 @@ struct SettingsCardView: View {
           }
         }
 
+        VorssaintDisclosure("Claude Code hooks (optional)") {
+          VStack(alignment: .leading, spacing: 7) {
+            Text("Add optional hooks to ~/.claude/settings.json for instant approval and turn updates without waiting on polling.")
+              .font(.system(size: 11))
+              .foregroundStyle(palette.secondaryText)
+              .fixedSize(horizontal: false, vertical: true)
+            VorssaintChip(
+              title: "Copy hook snippet",
+              symbolName: "doc.on.doc",
+              isSelected: true,
+              fullWidth: false
+            ) {
+              model.copyClaudeHookSnippet()
+            }
+          }
+        }
+
         VorssaintDisclosure("Configuration") {
           VStack(alignment: .leading, spacing: 6) {
-            ConfigLine(label: "Orca CLI", value: model.resolvedOrcaPath)
-            ConfigLine(label: "Settings", value: model.resolvedSettingsPath)
-            ConfigLine(label: "Bot filter", value: model.settingsSummary.botFilter?.isEmpty == false ? model.settingsSummary.botFilter! : "All bots")
+            ConfigLine(label: "Source mode", value: model.sourceMode.label)
+            if model.sourceMode != .orca {
+              ConfigLine(label: "Claude CLI", value: model.resolvedClaudePath)
+              ConfigLine(label: "Claude dir", value: model.resolvedClaudeDir)
+            }
+            if model.sourceMode != .claude {
+              ConfigLine(label: "Orca CLI", value: model.resolvedOrcaPath)
+              ConfigLine(label: "Orca settings", value: model.resolvedSettingsPath)
+              ConfigLine(label: "Bot filter", value: model.settingsSummary.botFilter?.isEmpty == false ? model.settingsSummary.botFilter! : "All bots")
+            }
             ConfigLine(label: "Slots", value: model.snapshot.slotsConfigured ? "\(model.snapshot.slotsRunning)/\(model.snapshot.effectiveMaxSlots) running" : "Not configured")
           }
         }
@@ -794,12 +886,12 @@ struct SettingsCardView: View {
         Divider().overlay(palette.divider)
 
         Button {
-          model.openInOrca()
+          model.openPrimaryTarget()
         } label: {
           HStack {
-            Image(systemName: "arrow.up.forward.app")
+            Image(systemName: model.sourceMode == .claude ? "folder" : "arrow.up.forward.app")
               .font(.system(size: 12, weight: .medium))
-            Text("Open HUD in Orca")
+            Text(model.sourceMode == .claude ? "Open ~/.claude folder" : "Open HUD in Orca")
               .font(.system(size: 12.5, weight: .medium))
             Spacer()
             Image(systemName: "chevron.right")

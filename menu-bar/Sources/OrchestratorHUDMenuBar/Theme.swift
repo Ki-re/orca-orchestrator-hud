@@ -424,43 +424,105 @@ struct HudEmblemView: View {
   @Environment(\.colorScheme) private var colorScheme
   let dotColor: Color
 
+  private let tilt = -24.0 * Double.pi / 180.0
+  private let rx: CGFloat = 17.5
+  private let ry: CGFloat = 8.2
+
+  private func orbitPoint(angle: Double) -> CGSize {
+    let x = CGFloat(cos(angle)) * rx
+    let y = CGFloat(sin(angle)) * ry
+    let rotX = x * CGFloat(cos(tilt)) - y * CGFloat(sin(tilt))
+    let rotY = x * CGFloat(sin(tilt)) + y * CGFloat(cos(tilt))
+    return CGSize(width: rotX, height: rotY)
+  }
+
   var body: some View {
     let palette = HudPalette(scheme: colorScheme)
+    let leadPos = orbitPoint(angle: -0.45)
+    let leftPos = orbitPoint(angle: 2.85)
+    let bottomPos = orbitPoint(angle: 1.05)
+
     ZStack {
-      Circle()
-        .stroke(palette.primaryText.opacity(0.88), lineWidth: 1.7)
-        .frame(width: 28, height: 28)
-      Circle()
-        .stroke(palette.primaryText.opacity(0.32), lineWidth: 1.1)
+      // Back tilted orbital ring
+      Ellipse()
+        .stroke(palette.primaryText.opacity(0.36), lineWidth: 1.9)
+        .frame(width: rx * 2, height: ry * 2)
+        .rotationEffect(.degrees(-24))
+
+      // Negative-space knockout halo around core
+      CommandCoreShape()
+        .fill(palette.canvas)
         .frame(width: 19, height: 19)
-      PulseWaveShape()
-        .stroke(palette.primaryText, style: StrokeStyle(lineWidth: 1.7, lineCap: .round, lineJoin: .round))
-        .frame(width: 24, height: 14)
+
+      // Solid 4-point orchestrator command core
+      CommandCoreShape()
+        .fill(palette.primaryText)
+        .frame(width: 13.5, height: 13.5)
+
+      // Front lower orbital sweep
+      FrontOrbitArc()
+        .stroke(palette.primaryText.opacity(0.92), style: StrokeStyle(lineWidth: 2.1, lineCap: .round))
+        .frame(width: rx * 2, height: ry * 2)
+        .rotationEffect(.degrees(-24))
+
+      // Satellite agent nodes aligned directly on the orbit
+      Circle()
+        .fill(palette.primaryText.opacity(0.90))
+        .frame(width: 4.5, height: 4.5)
+        .offset(leftPos)
+
+      Circle()
+        .fill(palette.primaryText.opacity(0.80))
+        .frame(width: 3.8, height: 3.8)
+        .offset(bottomPos)
+
       Circle()
         .fill(dotColor)
-        .frame(width: 6.5, height: 6.5)
-        .overlay(Circle().stroke(palette.canvas, lineWidth: 1.2))
-        .offset(x: 10, y: -9.5)
+        .frame(width: 7.0, height: 7.0)
+        .overlay(Circle().stroke(palette.canvas, lineWidth: 1.4))
+        .offset(leadPos)
     }
-    .frame(width: 34, height: 34)
+    .frame(width: 44, height: 40)
     .accessibilityHidden(true)
   }
 }
 
-private nonisolated struct PulseWaveShape: Shape {
+private nonisolated struct CommandCoreShape: Shape {
+  func path(in rect: CGRect) -> Path {
+    let cx = rect.midX
+    let cy = rect.midY
+    let r = min(rect.width, rect.height) * 0.5
+    let pinch = r * 0.28
+    var path = Path()
+    path.move(to: CGPoint(x: cx, y: cy - r))
+    path.addQuadCurve(to: CGPoint(x: cx + r, y: cy), control: CGPoint(x: cx + pinch, y: cy - pinch))
+    path.addQuadCurve(to: CGPoint(x: cx, y: cy + r), control: CGPoint(x: cx + pinch, y: cy + pinch))
+    path.addQuadCurve(to: CGPoint(x: cx - r, y: cy), control: CGPoint(x: cx - pinch, y: cy + pinch))
+    path.addQuadCurve(to: CGPoint(x: cx, y: cy - r), control: CGPoint(x: cx - pinch, y: cy - pinch))
+    path.closeSubpath()
+    return path
+  }
+}
+
+private nonisolated struct FrontOrbitArc: Shape {
   func path(in rect: CGRect) -> Path {
     var path = Path()
-    let midY = rect.midY
-    let w = rect.width
-    let h = rect.height
-    path.move(to: CGPoint(x: 0, y: midY))
-    path.addLine(to: CGPoint(x: w * 0.24, y: midY))
-    path.addLine(to: CGPoint(x: w * 0.36, y: midY + h * 0.22))
-    path.addLine(to: CGPoint(x: w * 0.48, y: midY - h * 0.44))
-    path.addLine(to: CGPoint(x: w * 0.62, y: midY + h * 0.42))
-    path.addLine(to: CGPoint(x: w * 0.72, y: midY - h * 0.14))
-    path.addLine(to: CGPoint(x: w * 0.80, y: midY))
-    path.addLine(to: CGPoint(x: w, y: midY))
+    let rx = rect.width * 0.5
+    let ry = rect.height * 0.5
+    let cx = rect.midX
+    let cy = rect.midY
+    let startAngle = CGFloat.pi * 0.08
+    let endAngle = CGFloat.pi * 0.92
+    let steps = 28
+    for step in 0...steps {
+      let t = startAngle + (endAngle - startAngle) * (CGFloat(step) / CGFloat(steps))
+      let point = CGPoint(x: cx + cos(t) * rx, y: cy + sin(t) * ry)
+      if step == 0 {
+        path.move(to: point)
+      } else {
+        path.addLine(to: point)
+      }
+    }
     return path
   }
 }

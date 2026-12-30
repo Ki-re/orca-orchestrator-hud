@@ -19,13 +19,13 @@ struct MenuBarContentView: View {
   var body: some View {
     let palette = HudPalette(scheme: resolvedScheme)
 
-    VStack(spacing: 12) {
+    VStack(spacing: 13) {
       // 1. Contextual Top Hero Banner
       if let banner = heroBanner(palette: palette) {
         banner
       }
 
-      // 2. Centered Brand Header
+      // 2. Centered Command Constellation Header
       HStack {
         HStack(spacing: 5) {
           Circle()
@@ -36,7 +36,7 @@ struct MenuBarContentView: View {
             .foregroundStyle(palette.secondaryText)
             .lineLimit(1)
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 9)
         .padding(.vertical, 4)
         .background(palette.card, in: Capsule())
         .overlay(Capsule().strokeBorder(palette.cardBorder, lineWidth: 1))
@@ -54,17 +54,33 @@ struct MenuBarContentView: View {
             Task { await model.refresh() }
           }
           VorssaintHeaderIconButton(
-            symbolName: "arrow.up.forward.app",
-            help: "Open in Orca"
+            symbolName: model.sourceMode == .claude ? "folder" : "arrow.up.forward.app",
+            help: model.sourceMode == .claude ? "Open ~/.claude folder" : "Open in Orca"
           ) {
-            model.openInOrca()
+            model.openPrimaryTarget()
           }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
       }
       .padding(.top, 2)
 
-      // 3. Icon-Only Segmented Tab Bar
+      // 3. Compact Source Toggle (Orca / Claude / Both)
+      HStack(spacing: 3) {
+        ForEach(HudDataSourceMode.allCases) { mode in
+          SourceToggleSegment(
+            label: mode.label,
+            isSelected: model.sourceMode == mode
+          ) {
+            model.setSourceMode(mode)
+          }
+        }
+      }
+      .padding(3)
+      .frame(width: 222)
+      .background(palette.card, in: Capsule())
+      .overlay(Capsule().strokeBorder(palette.cardBorder, lineWidth: 1))
+
+      // 4. Icon-Only Segmented Tab Bar
       HStack(spacing: 4) {
         ForEach(HudTab.allCases) { tab in
           SegmentedTabButton(
@@ -84,17 +100,18 @@ struct MenuBarContentView: View {
           .strokeBorder(palette.cardBorder, lineWidth: 1)
       )
 
-      // 4. Uppercase Tracked Section Header
+      // 5. Uppercase Tracked Section Header
       HStack {
         Text(model.showingSettings ? "SETTINGS" : model.selectedTab.sectionHeader)
           .font(.system(size: 11, weight: .semibold))
           .tracking(0.8)
           .foregroundStyle(palette.secondaryText)
         Spacer()
-        if let feedback = model.actionFeedback, model.isDemoMode {
+        if let feedback = model.actionFeedback {
           Text(feedback)
-            .font(.system(size: 10.5))
+            .font(.system(size: 10.5, weight: .medium))
             .foregroundStyle(palette.accentBlue)
+            .lineLimit(1)
         } else if !model.showingSettings && model.selectedTab == .slots && model.isLoadingSlots {
           Text("Loading slots…")
             .font(.system(size: 10.5))
@@ -107,21 +124,21 @@ struct MenuBarContentView: View {
       }
       .padding(.horizontal, 2)
 
-      // 5. Active Section Card
+      // 6. Active Section Card (Expanded height)
       Group {
         if useScrollView {
-          ScrollView(.vertical, showsIndicators: false) {
+          ScrollView(.vertical, showsIndicators: true) {
             activeSectionContent
               .padding(.bottom, 2)
           }
-          .frame(minHeight: 210, maxHeight: 390)
+          .frame(minHeight: 380, maxHeight: 580)
         } else {
           activeSectionContent
             .padding(.bottom, 2)
         }
       }
 
-      // 6. Bottom 2-Button Footer
+      // 7. Bottom 2-Button Footer
       HStack(spacing: 10) {
         VorssaintFooterButton(
           title: "Settings",
@@ -139,8 +156,8 @@ struct MenuBarContentView: View {
         }
       }
     }
-    .padding(14)
-    .frame(width: 384)
+    .padding(16)
+    .frame(width: 460)
     .background(palette.canvas)
     .preferredColorScheme(model.appearance.colorScheme)
   }
@@ -156,9 +173,9 @@ struct MenuBarContentView: View {
       case .agents:
         AgentsCardView(model: model)
       case .watchers:
-        AutomationsCardView(automations: model.snapshot.watchers, isWatcher: true)
+        AutomationsCardView(automations: model.snapshot.watchers, isWatcher: true, sourceMode: model.sourceMode)
       case .schedules:
-        AutomationsCardView(automations: model.snapshot.schedules, isWatcher: false)
+        AutomationsCardView(automations: model.snapshot.schedules, isWatcher: false, sourceMode: model.sourceMode)
       case .slots:
         SlotsCardView(model: model)
       }
@@ -185,18 +202,21 @@ struct MenuBarContentView: View {
         title = "\(s.needsYou) \(s.needsYou == 1 ? "decision" : "decisions") waiting"
       }
       let first = s.firstAttentionItem
-      let subtitle = first?.title ?? s.unlinkedQuestions.first?.displaySubject ?? "Input needed in Orca"
+      let subtitle = first?.title ?? s.unlinkedQuestions.first?.displaySubject ?? "Input needed"
       let canOpenSingleChat = s.stalled == 0 && s.needsYou == 1 && first?.chatId != nil
+      let canOpenSingleFolder = s.stalled == 0 && s.needsYou == 1 && first?.chatId == nil && first?.resumeSessionId != nil
 
       return VorssaintBanner(
         title: title,
         subtitle: subtitle,
         symbolName: s.stalled > 0 ? "exclamationmark.triangle.fill" : "bell.badge.fill",
-        buttonTitle: canOpenSingleChat ? "Open" : "Review",
+        buttonTitle: canOpenSingleChat ? "Open" : (canOpenSingleFolder ? "Resume" : "Review"),
         background: s.stalled > 0 ? palette.dangerBanner : palette.warningBanner
       ) {
         if canOpenSingleChat, let item = first, let chatId = item.chatId {
           model.openChat(bot: item.bot, chatId: chatId)
+        } else if canOpenSingleFolder, let sid = first?.resumeSessionId {
+          model.copyResumeCommand(sessionId: sid)
         } else {
           model.reviewAttention()
         }
@@ -205,7 +225,7 @@ struct MenuBarContentView: View {
 
     if let error = model.errorMessage {
       return VorssaintBanner(
-        title: "Could not reach Orca",
+        title: model.sourceMode == .orca ? "Could not reach Orca" : "Refresh error",
         subtitle: error,
         symbolName: "wifi.exclamationmark",
         buttonTitle: "Retry",
@@ -243,6 +263,31 @@ struct MenuBarContentView: View {
   }
 }
 
+private struct SourceToggleSegment: View {
+  @Environment(\.colorScheme) private var colorScheme
+  @StateObject private var hoverState = LocalBoolState()
+
+  let label: String
+  let isSelected: Bool
+  let action: () -> Void
+
+  var body: some View {
+    let palette = HudPalette(scheme: colorScheme)
+    Button(action: action) {
+      Text(label)
+        .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+        .foregroundStyle(isSelected ? .white : (hoverState.value ? palette.primaryText : palette.secondaryText))
+        .frame(maxWidth: .infinity)
+        .frame(height: 22)
+        .background(
+          Capsule().fill(isSelected ? palette.accentBlue : (hoverState.value ? palette.chip.opacity(0.6) : Color.clear))
+        )
+    }
+    .buttonStyle(PressScaleButtonStyle())
+    .onHover { hoverState.value = $0 }
+  }
+}
+
 private struct SegmentedTabButton: View {
   @Environment(\.colorScheme) private var colorScheme
   @StateObject private var hoverState = LocalBoolState()
@@ -258,10 +303,10 @@ private struct SegmentedTabButton: View {
     Button(action: action) {
       ZStack(alignment: .topTrailing) {
         Image(systemName: tab.symbolName)
-          .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+          .font(.system(size: 14, weight: isSelected ? .semibold : .medium))
           .foregroundStyle(isSelected ? palette.activeTabIcon : (hoverState.value ? palette.primaryText : palette.inactiveTabIcon))
           .frame(maxWidth: .infinity)
-          .frame(height: 30)
+          .frame(height: 32)
           .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
               .fill(isSelected ? palette.activeTabTint : (hoverState.value ? palette.chip.opacity(0.6) : Color.clear))
@@ -271,7 +316,7 @@ private struct SegmentedTabButton: View {
           Circle()
             .fill(dotColor)
             .frame(width: 5.5, height: 5.5)
-            .offset(x: -10, y: 5)
+            .offset(x: -14, y: 5)
         }
       }
       .contentShape(Rectangle())

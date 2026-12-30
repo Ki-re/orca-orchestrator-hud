@@ -188,7 +188,7 @@ nonisolated struct CLIClient: Sendable {
   }
 }
 
-private nonisolated func runProcessSync(executable: String, args: [String], cwd: URL? = nil) throws -> Data {
+nonisolated func runProcessSync(executable: String, args: [String], cwd: URL? = nil) throws -> Data {
   let process = Process()
   let stdout = Pipe()
   let stderr = Pipe()

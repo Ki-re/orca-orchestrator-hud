@@ -2,6 +2,22 @@ import Foundation
 
 // MARK: - Navigation & Preferences
 
+nonisolated enum HudDataSourceMode: String, CaseIterable, Identifiable, Sendable {
+  case orca
+  case claude
+  case both
+
+  var id: String { rawValue }
+
+  var label: String {
+    switch self {
+    case .orca: "Orca"
+    case .claude: "Claude"
+    case .both: "Both"
+    }
+  }
+}
+
 nonisolated enum HudTab: String, CaseIterable, Identifiable, Sendable {
   case tasks
   case agents
@@ -187,6 +203,8 @@ nonisolated struct HudItem: Identifiable, Sendable {
   var stalled: Bool
   var stallMinutes: Int
   var stallReason: String?
+  var workingDirectory: String?
+  var resumeSessionId: String?
 
   init(
     uid: String?,
@@ -211,7 +229,9 @@ nonisolated struct HudItem: Identifiable, Sendable {
     questionIds: [String] = [],
     stalled: Bool = false,
     stallMinutes: Int = 0,
-    stallReason: String? = nil
+    stallReason: String? = nil,
+    workingDirectory: String? = nil,
+    resumeSessionId: String? = nil
   ) {
     self.uid = uid
     self.number = number
@@ -236,6 +256,8 @@ nonisolated struct HudItem: Identifiable, Sendable {
     self.stalled = stalled
     self.stallMinutes = stallMinutes
     self.stallReason = stallReason
+    self.workingDirectory = workingDirectory
+    self.resumeSessionId = resumeSessionId
   }
 
   var id: String { uid ?? number.map(String.init) ?? title }
@@ -400,6 +422,8 @@ nonisolated struct HudAgent: Identifiable, Sendable {
   let stageComment: String?
   let lastMessage: String?
   let stateStartedAt: Date?
+  let workingDirectory: String?
+  let resumeSessionId: String?
 
   init(
     orcaSessionId: String?,
@@ -411,7 +435,9 @@ nonisolated struct HudAgent: Identifiable, Sendable {
     branch: String? = nil,
     stageComment: String? = nil,
     lastMessage: String? = nil,
-    stateStartedAt: Date? = nil
+    stateStartedAt: Date? = nil,
+    workingDirectory: String? = nil,
+    resumeSessionId: String? = nil
   ) {
     self.orcaSessionId = orcaSessionId
     self.paneKey = paneKey
@@ -423,9 +449,11 @@ nonisolated struct HudAgent: Identifiable, Sendable {
     self.stageComment = stageComment
     self.lastMessage = lastMessage
     self.stateStartedAt = stateStartedAt
+    self.workingDirectory = workingDirectory
+    self.resumeSessionId = resumeSessionId
   }
 
-  var id: String { orcaSessionId ?? paneKey ?? title ?? agent ?? "agent" }
+  var id: String { orcaSessionId ?? resumeSessionId ?? paneKey ?? title ?? agent ?? "agent" }
 
   var normalizedState: String {
     let text = state.lowercased().replacingOccurrences(of: "_", with: "-").replacingOccurrences(of: " ", with: "-")
@@ -906,6 +934,127 @@ nonisolated struct HudSnapshot: Sendable {
       slots: slots,
       maxSlots: 9,
       slotsConfigured: true
+    )
+  }
+
+  static var claudeDemo: HudSnapshot {
+    let now = Date()
+    let askQuestion = HudItemQuestion(
+      context: nil,
+      prompts: [
+        HudItemPrompt(
+          prompt: "Which caching strategy should api-service use for auth checks?",
+          options: [
+            HudItemQuestionChoice(label: "TTL 60s in-memory (recommended)", recommended: true),
+            HudItemQuestionChoice(label: "Redis shared cache", recommended: false)
+          ]
+        )
+      ]
+    )
+
+    let items: [HudItem] = [
+      HudItem(
+        uid: "claude-session-demo-1",
+        number: nil,
+        bot: "claude",
+        title: "api-service",
+        status: "needs_you",
+        note: "Waiting on your choice for auth cache strategy",
+        wait: nil,
+        question: nil,
+        chat: nil,
+        links: nil,
+        updatedAt: now.addingTimeInterval(-180),
+        issueKey: "APP-42",
+        issueUrl: "https://linear.app/acme/issue/APP-42",
+        itemQuestion: askQuestion,
+        workingDirectory: "/Users/dev/projects/api-service",
+        resumeSessionId: "sess-api-42"
+      ),
+      HudItem(
+        uid: "claude-session-demo-2",
+        number: nil,
+        bot: "claude",
+        title: "APP-58 Refactor webhook retries",
+        status: "in_progress",
+        note: "Running Bash…",
+        wait: nil,
+        question: nil,
+        chat: nil,
+        links: nil,
+        updatedAt: now.addingTimeInterval(-45),
+        issueKey: "APP-58",
+        issueUrl: "https://linear.app/acme/issue/APP-58",
+        workingDirectory: "/Users/dev/projects/web-client",
+        resumeSessionId: "sess-web-58"
+      ),
+      HudItem(
+        uid: "claude-task-demo-3",
+        number: 3,
+        bot: "claude",
+        title: "APP-61 Add retry metrics counter",
+        status: "planned",
+        note: "Next in task list",
+        wait: nil,
+        question: nil,
+        chat: nil,
+        links: nil,
+        updatedAt: now.addingTimeInterval(-900),
+        issueKey: "APP-61",
+        issueUrl: "https://linear.app/acme/issue/APP-61"
+      )
+    ]
+
+    let agents: [HudAgent] = [
+      HudAgent(
+        orcaSessionId: nil,
+        paneKey: nil,
+        title: "APP-58 Refactor webhook retries",
+        agent: "claude",
+        state: "working",
+        workspace: "web-client",
+        branch: "feat/webhook-retries",
+        stageComment: "Running Bash…",
+        stateStartedAt: now.addingTimeInterval(-45),
+        workingDirectory: "/Users/dev/projects/web-client",
+        resumeSessionId: "sess-web-58"
+      ),
+      HudAgent(
+        orcaSessionId: nil,
+        paneKey: nil,
+        title: "api-service",
+        agent: "claude",
+        state: "needs-input",
+        workspace: "api-service",
+        branch: "feat/auth-cache",
+        stageComment: "AskUserQuestion: caching strategy",
+        stateStartedAt: now.addingTimeInterval(-180),
+        workingDirectory: "/Users/dev/projects/api-service",
+        resumeSessionId: "sess-api-42"
+      ),
+      HudAgent(
+        orcaSessionId: nil,
+        paneKey: nil,
+        title: "docs-site",
+        agent: "claude",
+        state: "waiting",
+        workspace: "docs-site",
+        branch: "main",
+        stageComment: "Finished drafting migration guide",
+        stateStartedAt: now.addingTimeInterval(-240),
+        workingDirectory: "/Users/dev/projects/docs-site",
+        resumeSessionId: "sess-docs-11"
+      )
+    ]
+
+    return HudSnapshot(
+      items: items,
+      questions: [],
+      agents: agents,
+      automations: [],
+      slots: [],
+      maxSlots: 0,
+      slotsConfigured: false
     )
   }
 }

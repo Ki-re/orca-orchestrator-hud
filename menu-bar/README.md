@@ -9,13 +9,13 @@ A native macOS menu bar companion to the Orca plugin with a compact dark/light p
 ## What it shows
 
 - **Live menu bar badge:** Gauge icon with the active stalled/input-request count (`2!`), working agent count (`1`), or an idle dash (`—`).
-- **Contextual attention banner:** Appears at the top when work is stalled, waiting on your input, or unreachable, with a one-click **Review**, **Open**, or **Retry** action.
-- **Icon-only segmented navigation:** Switch between **Tasks**, **Agents**, **PR watchers**, **Schedules**, and **Slots** inside a compact 384pt popover.
-- **Vorssaint-style cards & filter chips:** Filter tasks (`All`, `Input`, `Active`, `Waiting`, `Queued`) and agents (`All`, `Working`, `Input`, `Waiting`, `Later`) with pill chips; click an active chip again to reset.
-- **Structured question parity:** Displays bot-item questions with a short summary, collapsible **Full context**, separate prompts, and highlighted **Recommended** choices that open the owning chat. Supports inline replies for pending orchestration questions using the `plugin:orchestrator-hud` sender identity.
+- **Command Constellation identity:** Crisp geometric star-core emblem with orbital satellite nodes (lead node tinted by live state) and a matching macOS bundle icon.
+- **Direct Claude Code mode (no Orca required):** Switch seamlessly between **Orca**, **Claude**, and **Both** right under the logo or in **Settings**. Claude mode reads `claude agents --all --json`, live `~/.claude/sessions/*.json` PIDs + 64KB JSONL transcript tails (including `AskUserQuestion` choices and pending tool approvals), `~/.claude/tasks/*/*.json` + recent todos, optional `~/.claude/schedules/*.json`, and optional real-time `~/.claude/hud-state/*.json` hooks. Includes one-click **Copy resume** (`claude --resume <id>`), **Folder**, and copy-choice actions.
+- **Expanded Vorssaint-style popover (`460pt`):** Generous card layout with contextual top banner (**Open**, **Resume**, **Review**, or **Retry**), icon-only 5-tab segmented bar (**Tasks**, **Agents**, **PR watchers**, **Schedules**, **Slots**), and balanced single-row filter chips (`All`, `Input`, `Active`, `Waiting`, `Queued` and `All`, `Working`, `Input`, `Waiting`, `Later`).
+- **Structured question parity:** Displays Orca bot-item questions and Claude `AskUserQuestion` prompts with short summaries, collapsible **Full context**, and highlighted **Recommended** choices. Supports inline replies for pending Orca orchestration questions using `plugin:orchestrator-hud`.
 - **Non-blocking slot loading:** Reads local stack slot commands independently so slow slot commands never block tasks, agents, watchers, or schedules. Supports JSON arrays, `{ "slots": [...] }`, and whitespace-aligned tables, with an interactive numbered chip grid and base-slot reservations.
 - **Assigned agents:** Every PR watcher and schedule displays its assigned agent, triggers or cron schedule, and deadline or next run time.
-- **In-app Settings:** Toggle auto-refresh, choose refresh intervals (`10s`, `20s`, `30s`, `60s`), switch appearance (`Dark`, `System`, `Light`), view resolved config paths, and toggle **Launch at login** (`SMAppService`).
+- **In-app Settings:** Switch **Data source** (`Orca`, `Claude`, `Both`), toggle auto-refresh, choose refresh intervals (`10s`, `20s`, `30s`, `60s`), switch appearance (`Dark`, `System`, `Light`), copy the optional **Claude Code hooks** snippet, view resolved paths, and toggle **Launch at login** (`SMAppService`).
 
 ## Install from GitHub Releases
 

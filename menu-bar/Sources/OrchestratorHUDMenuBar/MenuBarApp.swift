@@ -11,17 +11,22 @@ enum OrchestratorHUDEntryPoint {
       if let tabIndex = args.firstIndex(of: "--tab"), tabIndex + 1 < args.count {
         tabName = args[tabIndex + 1].lowercased()
       }
-      renderPreview(to: outputPath, tabName: tabName)
+      var sourceMode: HudDataSourceMode = .orca
+      if let sourceIndex = args.firstIndex(of: "--source"), sourceIndex + 1 < args.count,
+         let parsed = HudDataSourceMode(rawValue: args[sourceIndex + 1].lowercased()) {
+        sourceMode = parsed
+      }
+      renderPreview(to: outputPath, tabName: tabName, sourceMode: sourceMode)
       return
     }
     OrchestratorHUDMenuBarApp.main()
   }
 
-  private static func renderPreview(to outputPath: String, tabName: String) {
+  private static func renderPreview(to outputPath: String, tabName: String, sourceMode: HudDataSourceMode) {
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
 
-    let model = MenuBarModel(demoMode: true)
+    let model = MenuBarModel(demoMode: true, initialSourceMode: sourceMode)
     switch tabName {
     case "agents": model.selectTab(.agents)
     case "watchers": model.selectTab(.watchers)
@@ -66,8 +71,13 @@ struct OrchestratorHUDMenuBarApp: App {
   @StateObject private var model: MenuBarModel
 
   init() {
-    let isDemo = CommandLine.arguments.contains("--demo")
-    let model = MenuBarModel(demoMode: isDemo)
+    let args = CommandLine.arguments
+    let isDemo = args.contains("--demo")
+    var initialSource: HudDataSourceMode?
+    if let sourceIndex = args.firstIndex(of: "--source"), sourceIndex + 1 < args.count {
+      initialSource = HudDataSourceMode(rawValue: args[sourceIndex + 1].lowercased())
+    }
+    let model = MenuBarModel(demoMode: isDemo, initialSourceMode: initialSource)
     model.start()
     _model = StateObject(wrappedValue: model)
   }

@@ -154,4 +154,71 @@ DispatchQueue.global(qos: .userInitiated).async {
 }
 bgGroup.wait()
 
-print("All 8 menu bar verification checks passed")
+// 9. Claude Direct parsers
+let claudeAgentsData = Data(#"[{"sessionId":"c-1","name":"API refactor","cwd":"/Users/dev/api-service","gitBranch":"feat/auth","status":"running","lastMessage":"Editing handler"}]"#.utf8)
+let claudeAgents = parseClaudeAgentsJSON(claudeAgentsData)
+expect(claudeAgents.count == 1, "Expected one Claude agent")
+expect(claudeAgents[0].agent == "claude" && claudeAgents[0].isWorking, "Claude agent state mapping failed")
+expect(claudeAgents[0].workspace == "api-service" && claudeAgents[0].branch == "feat/auth", "Claude agent workspace/branch failed")
+expect(claudeAgents[0].resumeSessionId == "c-1", "Claude agent resumeSessionId missing")
+
+let claudeSessionData = Data(#"{"pid":4242,"sessionId":"sess-abc","cwd":"/Users/dev/web-client","startedAt":1700000000000,"kind":"interactive","name":"Web UI"}"#.utf8)
+let claudeSession = parseClaudeSessionFile(claudeSessionData)
+expect(claudeSession?.pid == 4242 && claudeSession?.sessionId == "sess-abc", "Claude session file parsing failed")
+expect(encodeClaudeProjectDir("/Users/dev/web_client") == "-Users-dev-web-client", "Claude project path encoding failed")
+
+let txNow = Date(timeIntervalSince1970: 1_700_001_000)
+let txAskLine = #"{"type":"assistant","gitBranch":"feat/cache","timestamp":1700000990,"message":{"content":[{"type":"tool_use","id":"t1","name":"AskUserQuestion","input":{"questions":[{"question":"Which cache?","options":[{"label":"In-memory (recommended)"},{"label":"Redis"}]}]}}]}}"#
+let txAskHint = parseClaudeTranscriptTail(Data(txAskLine.utf8), fileModifiedAt: txNow.addingTimeInterval(-10), now: txNow)
+expect(txAskHint.derivedState == "needs-input", "AskUserQuestion should mark needs-input")
+expect(txAskHint.askUserQuestion?.prompts.count == 1, "AskUserQuestion prompt missing")
+expect(txAskHint.askUserQuestion?.prompts[0].options[0].recommended == true, "AskUserQuestion recommended flag missing")
+
+let txPendingOldLine = #"{"type":"assistant","timestamp":1700000980,"message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"npm test"}}]}}"#
+let txApprovalHint = parseClaudeTranscriptTail(Data(txPendingOldLine.utf8), fileModifiedAt: txNow.addingTimeInterval(-20), now: txNow)
+expect(txApprovalHint.derivedState == "needs-input" && txApprovalHint.pendingToolName == "Bash", "Stale tool_use should flag waiting approval")
+
+let txWorkingHint = parseClaudeTranscriptTail(Data(txPendingOldLine.utf8), fileModifiedAt: txNow.addingTimeInterval(-5), now: txNow.addingTimeInterval(-15))
+expect(txWorkingHint.derivedState == "working", "Fresh tool_use should stay working")
+
+let txDoneLines = [
+  #"{"type":"assistant","timestamp":1700000990,"message":{"content":[{"type":"tool_use","id":"t3","name":"Read"}]}}"#,
+  #"{"type":"user","timestamp":1700000992,"message":{"content":[{"type":"tool_result","tool_use_id":"t3","content":"ok"}]}}"#,
+  #"{"type":"assistant","timestamp":1700000995,"message":{"content":[{"type":"text","text":"All done with review."}]}}"#
+].joined(separator: "\n")
+let txDoneHint = parseClaudeTranscriptTail(Data(txDoneLines.utf8), fileModifiedAt: txNow.addingTimeInterval(-5), now: txNow)
+expect(txDoneHint.derivedState == "waiting" && txDoneHint.lastAssistantText == "All done with review.", "Completed assistant turn should wait")
+
+let hookPermData = Data(#"{"session_id":"sess-abc","hook_event_name":"PermissionRequest","tool_name":"Bash"}"#.utf8)
+let hookPerm = parseClaudeHookState(hookPermData)
+expect(hookPerm?.derivedState == "needs-input" && hookPerm?.stageComment == "Waiting on approval: Bash", "Hook PermissionRequest failed")
+
+let hookStopData = Data(#"{"session_id":"sess-abc","hook_event_name":"Stop","message":"Ready"}"#.utf8)
+expect(parseClaudeHookState(hookStopData)?.derivedState == "waiting", "Hook Stop failed")
+
+let claudeTaskObjData = Data(#"{"id":"7","subject":"APP-77 Wire retry hook","status":"in_progress","activeForm":"Updating hook","owner":"claude"}"#.utf8)
+let parsedClaudeTask = parseClaudeTaskFile(claudeTaskObjData, groupName: "grp", issueUrlTemplate: "https://linear.app/acme/issue/{key}")
+expect(parsedClaudeTask.count == 1 && parsedClaudeTask[0].issueKey == "APP-77", "Claude single task parsing failed")
+expect(parsedClaudeTask[0].issueUrl == "https://linear.app/acme/issue/APP-77", "Claude task issue URL failed")
+
+let claudeTodoArrayData = Data(#"[{"content":"First step","status":"pending","blockedBy":["1"]},{"content":"Second step","status":"completed"}]"#.utf8)
+let parsedTodos = parseClaudeTaskFile(claudeTodoArrayData, groupName: "todo", issueUrlTemplate: nil)
+expect(parsedTodos.count == 2 && parsedTodos[0].isWaiting && parsedTodos[1].isClosed, "Claude todo array parsing failed")
+
+// 10. Off-MainActor Claude parsing + claudeDemo synthetic invariants
+let bgClaudeGroup = DispatchGroup()
+bgClaudeGroup.enter()
+DispatchQueue.global(qos: .userInitiated).async {
+  defer { bgClaudeGroup.leave() }
+  expect(parseClaudeAgentsJSON(claudeAgentsData).count == 1, "Off-main-actor Claude agents decode failed")
+  expect(parseClaudeSessionFile(claudeSessionData)?.pid == 4242, "Off-main-actor Claude session decode failed")
+  expect(parseClaudeTranscriptTail(Data(txAskLine.utf8), fileModifiedAt: txNow, now: txNow).derivedState == "needs-input", "Off-main-actor transcript decode failed")
+  expect(parseClaudeHookState(hookPermData)?.derivedState == "needs-input", "Off-main-actor hook decode failed")
+  expect(parseClaudeTaskFile(claudeTaskObjData, groupName: "grp", issueUrlTemplate: nil).count == 1, "Off-main-actor task decode failed")
+}
+bgClaudeGroup.wait()
+
+expect(!HudSnapshot.claudeDemo.items.isEmpty && !HudSnapshot.claudeDemo.agents.isEmpty, "claudeDemo must include sample items and agents")
+expect(HudSnapshot.claudeDemo.items.allSatisfy { ($0.issueKey ?? "").hasPrefix("APP-") }, "claudeDemo issue keys must use APP- prefix")
+
+print("All 10 menu bar verification checks passed")

@@ -5,11 +5,14 @@ import ServiceManagement
 
 final class MenuBarModel: ObservableObject {
   private let dataSource: CLIClient
+  private let claudeClient: ClaudeClient
   private let defaults: UserDefaults
   private var pollingTask: Task<Void, Never>?
   private var slotsTask: Task<Void, Never>?
+  private var feedbackTask: Task<Void, Never>?
 
   private enum Keys {
+    static let sourceMode = "hud.sourceMode"
     static let autoRefresh = "hud.autoRefreshEnabled"
     static let refreshInterval = "hud.refreshIntervalSeconds"
     static let appearance = "hud.appearance"
@@ -18,8 +21,22 @@ final class MenuBarModel: ObservableObject {
   let isDemoMode: Bool
   let resolvedOrcaPath: String
   let resolvedSettingsPath: String
+  let resolvedClaudePath: String
+  let resolvedClaudeDir: String
 
   @Published private(set) var snapshot: HudSnapshot = .empty
+  @Published var sourceMode: HudDataSourceMode {
+    didSet {
+      guard sourceMode != oldValue else { return }
+      defaults.set(sourceMode.rawValue, forKey: Keys.sourceMode)
+      errorMessage = nil
+      if isDemoMode {
+        applyDemoSnapshot()
+      } else {
+        Task { await refresh() }
+      }
+    }
+  }
   @Published var selectedTab: HudTab = .tasks
   @Published var showingSettings = false
   @Published var taskFilter: TaskFilterChip = .all
@@ -55,17 +72,31 @@ final class MenuBarModel: ObservableObject {
 
   init(
     dataSource: CLIClient = .live,
+    claudeClient: ClaudeClient = .live,
     demoMode: Bool = false,
+    initialSourceMode: HudDataSourceMode? = nil,
     defaults: UserDefaults = .standard
   ) {
     self.dataSource = dataSource
+    self.claudeClient = claudeClient
     self.isDemoMode = demoMode
     self.defaults = defaults
     self.resolvedOrcaPath = dataSource.orcaExecutable
     self.resolvedSettingsPath = dataSource.settingsURL.path
+    self.resolvedClaudePath = claudeClient.claudeExecutable
+    self.resolvedClaudeDir = claudeClient.claudeDir.path
 
     let loadedSettings = demoMode ? .defaults : dataSource.loadSettingsSafe()
     self.settingsSummary = loadedSettings
+
+    if let initialSourceMode {
+      self.sourceMode = initialSourceMode
+    } else if let rawMode = defaults.string(forKey: Keys.sourceMode),
+              let parsed = HudDataSourceMode(rawValue: rawMode) {
+      self.sourceMode = parsed
+    } else {
+      self.sourceMode = .orca
+    }
 
     if defaults.object(forKey: Keys.autoRefresh) != nil {
       self.autoRefreshEnabled = defaults.bool(forKey: Keys.autoRefresh)
@@ -92,10 +123,6 @@ final class MenuBarModel: ObservableObject {
     self.launchAtLogin = SMAppService.mainApp.status == .enabled
 
     if demoMode {
-      let demo = HudSnapshot.demo
-      self.snapshot = demo
-      self.selectedSlotId = demo.slots.first?.id
-      self.lastUpdated = Date()
       self.settingsSummary = HudSettings(
         botFilter: nil,
         pollIntervalSeconds: 20,
@@ -105,7 +132,34 @@ final class MenuBarModel: ObservableObject {
         maxSlots: 9,
         issueUrlTemplate: "https://linear.app/acme/issue/{key}"
       )
+      applyDemoSnapshot()
     }
+  }
+
+  private func applyDemoSnapshot() {
+    switch sourceMode {
+    case .orca:
+      let demo = HudSnapshot.demo
+      snapshot = demo
+      selectedSlotId = demo.slots.first?.id
+    case .claude:
+      snapshot = HudSnapshot.claudeDemo
+      selectedSlotId = nil
+    case .both:
+      let orca = HudSnapshot.demo
+      let claude = HudSnapshot.claudeDemo
+      snapshot = HudSnapshot(
+        items: (claude.items + orca.items).sorted { $0.sortRank < $1.sortRank },
+        questions: orca.questions,
+        agents: mergeAgents(orca: orca.agents, claude: claude.agents),
+        automations: orca.automations,
+        slots: orca.slots,
+        maxSlots: orca.maxSlots,
+        slotsConfigured: true
+      )
+      selectedSlotId = orca.slots.first?.id
+    }
+    lastUpdated = Date()
   }
 
   var badgeText: String {
@@ -138,6 +192,19 @@ final class MenuBarModel: ObservableObject {
     pollingTask = nil
     slotsTask?.cancel()
     slotsTask = nil
+    feedbackTask?.cancel()
+    feedbackTask = nil
+  }
+
+  private func showFeedback(_ message: String) {
+    actionFeedback = message
+    feedbackTask?.cancel()
+    feedbackTask = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(2.5))
+      if !Task.isCancelled {
+        self?.actionFeedback = nil
+      }
+    }
   }
 
   private func restartPolling(immediate: Bool = false) {
@@ -168,19 +235,20 @@ final class MenuBarModel: ObservableObject {
 
   func refresh() async {
     if isDemoMode {
-      lastUpdated = Date()
-      actionFeedback = "Demo snapshot refreshed"
+      applyDemoSnapshot()
+      showFeedback("Demo snapshot refreshed")
       return
     }
     guard !isRefreshing else { return }
     isRefreshing = true
     defer { isRefreshing = false }
 
+    let activeMode = sourceMode
     let settings = dataSource.loadSettingsSafe()
     settingsSummary = settings
 
-    // Start slow slot command independently so core tasks/agents/schedules appear immediately.
-    if slotsTask == nil {
+    // Start slow slot command independently when Orca slots are active.
+    if activeMode != .claude && slotsTask == nil {
       let hasSlotCmd = !(settings.slotCommand?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
       if hasSlotCmd {
         isLoadingSlots = true
@@ -204,25 +272,106 @@ final class MenuBarModel: ObservableObject {
       }
     }
 
-    do {
-      let core = try await dataSource.loadCoreData(settings: settings)
-      let currentSlots = snapshot.slots
-      let currentSlotsConfigured = snapshot.slotsConfigured || !(settings.slotCommand?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-      let currentSlotsError = snapshot.slotsError
+    switch activeMode {
+    case .orca:
+      do {
+        let core = try await dataSource.loadCoreData(settings: settings)
+        let currentSlots = snapshot.slots
+        let currentSlotsConfigured = snapshot.slotsConfigured || !(settings.slotCommand?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        snapshot = HudSnapshot(
+          items: core.items,
+          questions: core.questions,
+          agents: core.agents,
+          automations: core.automations,
+          slots: currentSlots,
+          maxSlots: settings.maxSlots ?? currentSlots.count,
+          slotsConfigured: currentSlotsConfigured,
+          slotsError: snapshot.slotsError
+        )
+        lastUpdated = Date()
+        errorMessage = nil
+      } catch {
+        errorMessage = error.localizedDescription
+      }
+
+    case .claude:
+      let claudeCore = await claudeClient.loadCoreData(settings: settings)
+      let hasSlotCmd = !(settings.slotCommand?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
       snapshot = HudSnapshot(
-        items: core.items,
-        questions: core.questions,
-        agents: core.agents,
-        automations: core.automations,
-        slots: currentSlots,
-        maxSlots: settings.maxSlots ?? currentSlots.count,
-        slotsConfigured: currentSlotsConfigured,
-        slotsError: currentSlotsError
+        items: claudeCore.items,
+        questions: [],
+        agents: claudeCore.agents,
+        automations: claudeCore.automations,
+        slots: hasSlotCmd ? snapshot.slots : [],
+        maxSlots: hasSlotCmd ? (settings.maxSlots ?? snapshot.slots.count) : 0,
+        slotsConfigured: hasSlotCmd && !snapshot.slots.isEmpty,
+        slotsError: nil
       )
       lastUpdated = Date()
       errorMessage = nil
-    } catch {
-      errorMessage = error.localizedDescription
+
+    case .both:
+      async let claudeTask = claudeClient.loadCoreData(settings: settings)
+      var orcaCore: CoreHudPayload?
+      var orcaError: Error?
+      do {
+        orcaCore = try await dataSource.loadCoreData(settings: settings)
+      } catch {
+        orcaError = error
+      }
+      let claudeCore = await claudeTask
+
+      let mergedItems = ((orcaCore?.items ?? []) + claudeCore.items).sorted { lhs, rhs in
+        if lhs.sortRank != rhs.sortRank { return lhs.sortRank < rhs.sortRank }
+        return (rhs.updatedAt ?? .distantPast) < (lhs.updatedAt ?? .distantPast)
+      }
+      let mergedAgents = mergeAgents(orca: orcaCore?.agents ?? [], claude: claudeCore.agents)
+      let mergedAutomations = (orcaCore?.automations ?? []) + claudeCore.automations
+      let currentSlots = snapshot.slots
+      let currentSlotsConfigured = snapshot.slotsConfigured || !(settings.slotCommand?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+
+      snapshot = HudSnapshot(
+        items: mergedItems,
+        questions: orcaCore?.questions ?? [],
+        agents: mergedAgents,
+        automations: mergedAutomations,
+        slots: currentSlots,
+        maxSlots: settings.maxSlots ?? currentSlots.count,
+        slotsConfigured: currentSlotsConfigured,
+        slotsError: snapshot.slotsError
+      )
+      lastUpdated = Date()
+      if let orcaError {
+        errorMessage = nil
+        showFeedback("Orca offline · showing Claude (\(orcaError.localizedDescription.prefix(40)))")
+      } else {
+        errorMessage = nil
+      }
+    }
+  }
+
+  private func mergeAgents(orca: [HudAgent], claude: [HudAgent]) -> [HudAgent] {
+    var result = orca
+    for cAgent in claude {
+      let alreadyPresent = result.contains { existing in
+        if let sid = cAgent.resumeSessionId,
+           sid == existing.resumeSessionId || sid == existing.orcaSessionId {
+          return true
+        }
+        if let cwd = cAgent.workingDirectory, !cwd.isEmpty,
+           cwd == existing.workingDirectory,
+           (existing.agent ?? "").lowercased() == "claude" {
+          return true
+        }
+        return false
+      }
+      if !alreadyPresent {
+        result.append(cAgent)
+      }
+    }
+    return result.sorted { lhs, rhs in
+      if lhs.sortRank != rhs.sortRank { return lhs.sortRank < rhs.sortRank }
+      return (rhs.stateStartedAt ?? .distantPast) < (lhs.stateStartedAt ?? .distantPast)
     }
   }
 
@@ -246,6 +395,10 @@ final class MenuBarModel: ObservableObject {
       self.isLoadingSlots = false
       self.slotsTask = nil
     }
+  }
+
+  func setSourceMode(_ mode: HudDataSourceMode) {
+    sourceMode = mode
   }
 
   func selectTab(_ tab: HudTab) {
@@ -298,9 +451,17 @@ final class MenuBarModel: ObservableObject {
     }
   }
 
+  func openPrimaryTarget() {
+    if sourceMode == .claude {
+      openFolder(resolvedClaudeDir)
+    } else {
+      openInOrca()
+    }
+  }
+
   func openInOrca() {
     if isDemoMode {
-      actionFeedback = "Demo: opens Orchestrator HUD in Orca"
+      showFeedback("Demo: opens Orchestrator HUD in Orca")
       return
     }
     Task {
@@ -314,7 +475,7 @@ final class MenuBarModel: ObservableObject {
 
   func openChat(bot: String, chatId: String) {
     if isDemoMode {
-      actionFeedback = "Demo: opens chat for \(bot)"
+      showFeedback("Demo: opens chat for \(bot)")
       return
     }
     Task {
@@ -326,10 +487,38 @@ final class MenuBarModel: ObservableObject {
     }
   }
 
+  func openFolder(_ path: String) {
+    guard !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    if isDemoMode {
+      showFeedback("Demo: opens \(URL(fileURLWithPath: path).lastPathComponent)")
+      return
+    }
+    NSWorkspace.shared.open(URL(fileURLWithPath: path))
+  }
+
+  func copyResumeCommand(sessionId: String) {
+    let command = "claude --resume \(sessionId)"
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(command, forType: .string)
+    showFeedback("Copied resume command")
+  }
+
+  func copyChoiceText(_ choice: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(choice, forType: .string)
+    showFeedback("Copied choice — paste in Claude")
+  }
+
+  func copyClaudeHookSnippet() {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(ClaudeClient.hookSnippet, forType: .string)
+    showFeedback("Copied Claude hook snippet")
+  }
+
   func openExternalURL(_ urlString: String) {
     guard let safe = safeHttpURLString(urlString), let url = URL(string: safe) else { return }
     if isDemoMode {
-      actionFeedback = "Demo: opens \(url.host ?? "link")"
+      showFeedback("Demo: opens \(url.host ?? "link")")
       return
     }
     NSWorkspace.shared.open(url)
@@ -339,7 +528,7 @@ final class MenuBarModel: ObservableObject {
     let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty, answeringQuestionId == nil else { return }
     if isDemoMode {
-      actionFeedback = "Demo: sent answer"
+      showFeedback("Demo: sent answer")
       answerDrafts[question.id] = ""
       return
     }
