@@ -1,6 +1,6 @@
 import Foundation
 
-private enum CLIError: LocalizedError {
+private nonisolated enum CLIError: LocalizedError, Sendable {
   case commandFailed(String)
 
   var errorDescription: String? {

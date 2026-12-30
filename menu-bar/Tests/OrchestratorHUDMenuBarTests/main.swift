@@ -1,6 +1,6 @@
 import Foundation
 
-private func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
+private nonisolated func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
   precondition(condition(), message)
 }
 
@@ -129,4 +129,29 @@ expect(HudSnapshot.demo.items.allSatisfy { ($0.issueKey ?? "").hasPrefix("APP-")
 expect(HudSnapshot.demo.watchers.allSatisfy { $0.name.contains("acme/api") }, "Demo watchers should use synthetic acme/api repo")
 expect(HudSnapshot.demo.slots.allSatisfy { ($0.project ?? "").hasPrefix("dev-stack") }, "Demo slots should use synthetic dev-stack names")
 
-print("All 7 menu bar verification checks passed")
+// 8. Off-MainActor decoding regression check (matches -default-isolation MainActor runtime)
+let bgGroup = DispatchGroup()
+bgGroup.enter()
+DispatchQueue.global(qos: .userInitiated).async {
+  defer { bgGroup.leave() }
+  do {
+    let bgItems = try decodeOrcaResult(ItemsResult.self, from: itemData).items
+    expect(bgItems.count == 1 && bgItems[0].issueKey == "APP-42", "Off-main-actor item decode failed")
+    let bgAgentData = Data(#"{"ok":true,"result":{"agents":[{"orcaSessionId":"s-bg","title":"Worker","agent":"claude","state":"working","workspace":"slot-1"}]}}"#.utf8)
+    let bgAgents = try decodeOrcaResult(AgentsResult.self, from: bgAgentData).agents
+    expect(bgAgents.count == 1 && bgAgents[0].isWorking, "Off-main-actor agent decode failed")
+    let bgAutos = try decodeOrcaResult(AutomationsResult.self, from: automationData).automations
+    expect(bgAutos.count == 2, "Off-main-actor automation decode failed")
+    let bgSlotsA = try parseSlotOutput(slotArrayData)
+    let bgSlotsB = try parseSlotOutput(wrappedSlotData)
+    let bgSlotsC = try parseSlotOutput(tableSlotData)
+    expect(bgSlotsA.count == 2 && bgSlotsB.count == 2 && bgSlotsC.count == 2, "Off-main-actor slot decode failed")
+    expect(parseBotItemQuestion(from: directQuestionData)?.prompts.count == 2, "Off-main-actor question decode failed")
+    expect(parsePendingQuestions(from: inboxData).count == 1, "Off-main-actor inbox decode failed")
+  } catch {
+    preconditionFailure("Off-main-actor decoding threw: \(error)")
+  }
+}
+bgGroup.wait()
+
+print("All 8 menu bar verification checks passed")

@@ -31,7 +31,7 @@ else
 fi
 
 VERIFICATION_BIN="$ROOT/.build/menu-bar-verification"
-swiftc -module-cache-path "$MODULE_CACHE" -swift-version 6 -o "$VERIFICATION_BIN" \
+swiftc -module-cache-path "$MODULE_CACHE" -swift-version 6 -default-isolation MainActor -o "$VERIFICATION_BIN" \
   "$ROOT/Sources/OrchestratorHUDMenuBar/Models.swift" \
   "$ROOT/Tests/OrchestratorHUDMenuBarTests/main.swift"
 "$VERIFICATION_BIN"

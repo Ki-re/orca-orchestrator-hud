@@ -280,15 +280,15 @@ nonisolated struct HudItem: Identifiable, Sendable {
   }
 }
 
-extension HudItem: Decodable {
-  private enum CodingKeys: String, CodingKey {
+nonisolated extension HudItem: Decodable {
+  private nonisolated enum CodingKeys: String, CodingKey {
     case uid, number, id, bot, botName, title, summary, status, state
     case note, latestComment, lastComment, wait, waitingOn, question, chat, links
     case updatedAt, lastActivityAt, changedAt, modifiedAt, createdAt, snoozedUntil
     case pr, prUrl, issueUrl
   }
 
-  init(from decoder: Decoder) throws {
+  nonisolated init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     let rawUid = try container.decodeIfPresent(String.self, forKey: .uid)
       ?? container.decodeIfPresent(String.self, forKey: .id)
@@ -472,14 +472,14 @@ nonisolated struct HudAgent: Identifiable, Sendable {
   }
 }
 
-extension HudAgent: Decodable {
-  private enum CodingKeys: String, CodingKey {
+nonisolated extension HudAgent: Decodable {
+  private nonisolated enum CodingKeys: String, CodingKey {
     case orcaSessionId, sessionId, paneKey, terminalId, handle, title, agent, provider, state, mainAgentState
     case workspace, workspaceName, branch, stageComment, comment, lastAssistantMessage, lastSaid
     case updatedAt, stateStartedAt, lastActivityAt
   }
 
-  init(from decoder: Decoder) throws {
+  nonisolated init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     self.init(
       orcaSessionId: try container.decodeIfPresent(String.self, forKey: .orcaSessionId)
@@ -628,12 +628,12 @@ nonisolated struct HudSlot: Identifiable, Sendable {
   }
 }
 
-extension HudSlot: Decodable {
-  private enum CodingKeys: String, CodingKey {
+nonisolated extension HudSlot: Decodable {
+  private nonisolated enum CodingKeys: String, CodingKey {
     case n, slot, name, project, id, state, status, holder, owner, lease, issue, task, branch, base
   }
 
-  init(from decoder: Decoder) throws {
+  nonisolated init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     let number = try container.decodeIfPresent(Int.self, forKey: .n)
     let name = try container.decodeIfPresent(String.self, forKey: .slot)
