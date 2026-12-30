@@ -181,6 +181,13 @@ export default defineCheck({
       'hud.refresh': () => stalledSnapshot
     }
   },
+  agents: {
+    persisted: { plugin: { activeTab: 'fleet' } },
+    requests: {
+      'hud.snapshot': () => busySnapshot,
+      'hud.refresh': () => busySnapshot
+    }
+  },
   slots: {
     persisted: { plugin: { activeTab: 'slots' } },
     requests: {

@@ -15,12 +15,12 @@ Orchestrator HUD keeps live progress, stalled-work alerts, issue links, PR links
 ## What it does
 
 - **Always-visible status bar pill:** Displays live counts (`stalled · needs you · working · waiting · slots`) right in Orca's status bar, color-coded by urgency (red for stalled, amber for needs you, green for working). Click it or press `Cmd+Shift+O` (`Ctrl+Shift+O`) to open and refresh.
-- **Bot Items control room:** Searchable, filterable list of open bot items with truthful status badges (`Needs you`, `In progress`, `Waiting`, `Stalled`), latest note or milestone comment, relative timestamps, one-click issue and PR buttons, and **Jump** to the linked workspace or terminal.
-- **Live Fleet view:** Lists active chat and terminal agents sorted by attention priority (`blocked`/`waiting` first, then `working`), with branch, worktree stage comment, last assistant message preview, session token count (when reported by Orca), and **Open**.
-- **Stall detection & deduplicated alerts:** Automatically flags `in-progress` items with no matching active agent past your threshold, highlights them in a callout banner, and sends one deduplicated desktop notification per stall or new `Needs you` item (persisted in plugin storage so reloads do not re-spam).
-- **Issue-tracker linking:** Auto-detects **Linear**, **Jira**, **GitHub**, and **GitLab** issue URLs on bot items, workspaces, and slots. Also supports an optional `issueUrlTemplate` setting (using `{key}`) to turn key-only tickets like `APP-42` into one-click links.
-- **Optional Slot-Pool tab:** Point `slotCommand` (for example `make status`) and `slotWorkingDir` at any command emitting JSON or a whitespace-aligned table to track slot usage, leases, reserved slots, and capacity against `maxSlots`.
-- **Automations tab:** Lists scheduled and event-driven Orca automations with enabled state, schedule, and live relative next-run times.
+- **Tasks control room:** Opens with a plain-English live verdict and a single calm metric strip, then groups tasks by attention (**Needs attention**, **Active**, and collapsible **Waiting**). Includes search, status filtering with one-click reset, issue and PR links, and **Jump** to the linked workspace or terminal.
+- **Agents view:** Lists active chat and terminal agents sorted by attention priority (`blocked`/`waiting` first, then `working`), with reconciled totals, branch, worktree stage comment, last assistant message preview, session token count (when reported by Orca), and **Open**.
+- **Stall detection & deduplicated alerts:** Automatically flags `in-progress` tasks with no matching active agent past your threshold, keeps them at the top of **Tasks** (and shows a compact stall banner on other tabs), and sends one deduplicated desktop notification per stall or new `Needs you` item (persisted in plugin storage so reloads do not re-spam).
+- **Issue-tracker linking:** Auto-detects **Linear**, **Jira**, **GitHub**, and **GitLab** issue URLs on bot tasks, workspaces, and slots. Also supports an optional `issueUrlTemplate` setting (using `{key}`) to turn key-only tickets like `APP-42` into one-click links.
+- **Optional Slots tab:** Point `slotCommand` (for example `make status`) and `slotWorkingDir` at any command emitting JSON or a whitespace-aligned table to track slot usage, leases, reserved slots, and capacity against `maxSlots`.
+- **Schedules tab:** Lists scheduled and event-driven Orca automations with enabled/paused counts, schedule, and live relative next-run times.
 
 ## Installation
 

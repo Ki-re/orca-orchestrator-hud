@@ -151,3 +151,31 @@ export function formatStatusBar(summary: HudSummary): StatusBarView {
     tooltip: clamp(tooltipLines.join('\n'), 256)
   }
 }
+
+export function formatVerdict(summary: HudSummary, items: readonly HudItem[]): string {
+  const maxStallMin = items.reduce(
+    (max, item) => (item.stalled ? Math.max(max, item.stallMinutes) : max),
+    0
+  )
+  const stallAge = maxStallMin > 0 ? ` (${maxStallMin}m)` : ''
+  if (summary.stalled > 0 && summary.needsYou > 0) {
+    return `${summary.stalled} stalled${stallAge} · ${summary.needsYou} waiting on you`
+  }
+  if (summary.stalled > 0) {
+    const noun = summary.stalled === 1 ? 'task' : 'tasks'
+    return `${summary.stalled} ${noun} stalled${stallAge} — inspect or jump`
+  }
+  if (summary.needsYou > 0) {
+    const noun = summary.needsYou === 1 ? 'decision' : 'decisions'
+    return `${summary.needsYou} ${noun} waiting on you`
+  }
+  if (summary.working > 0) {
+    const noun = summary.working === 1 ? 'agent' : 'agents'
+    const base = `Active · ${summary.working} ${noun} running`
+    return summary.waiting > 0 ? `${base} · ${summary.waiting} waiting on review` : base
+  }
+  if (summary.waiting > 0) {
+    return `Quiet · ${summary.waiting} waiting on review or external`
+  }
+  return 'All clear · no open work'
+}

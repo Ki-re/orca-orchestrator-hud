@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
 import type { HudItem, HudSlotPool, HudWorkspaceAgent } from './protocol'
-import { applyStallDetection, buildSummary, formatStatusBar } from './stall'
+import { applyStallDetection, buildSummary, formatStatusBar, formatVerdict } from './stall'
 
 const NOW = 1_700_005_000_000
 const MIN = 60_000
@@ -110,4 +110,44 @@ test('builds summary and formats status bar within length limits', () => {
   assert.match(bar.text, /1 stalled/)
   assert.match(bar.text, /1 needs you/)
   assert.match(bar.text, /4\/9 slots/)
+})
+
+test('formats live verdict line for every operational state', () => {
+  const emptySlots: HudSlotPool = {
+    configured: false,
+    running: 0,
+    held: 0,
+    free: 0,
+    maxSlots: 0,
+    rows: [],
+    error: null
+  }
+  assert.equal(formatVerdict(buildSummary([], [], emptySlots), []), 'All clear · no open work')
+  assert.equal(
+    formatVerdict(buildSummary([makeItem({ status: 'waiting' })], [], emptySlots), []),
+    'Quiet · 1 waiting on review or external'
+  )
+  assert.equal(
+    formatVerdict(
+      buildSummary([makeItem({ status: 'waiting' })], [makeAgent({ state: 'working' })], emptySlots),
+      []
+    ),
+    'Active · 1 agent running · 1 waiting on review'
+  )
+  assert.equal(
+    formatVerdict(buildSummary([makeItem({ status: 'needs-you' })], [], emptySlots), []),
+    '1 decision waiting on you'
+  )
+  const stalled = makeItem({ status: 'in-progress', stalled: true, stallMinutes: 35 })
+  assert.equal(
+    formatVerdict(buildSummary([stalled], [], emptySlots), [stalled]),
+    '1 task stalled (35m) — inspect or jump'
+  )
+  assert.equal(
+    formatVerdict(
+      buildSummary([stalled, makeItem({ id: '2', status: 'needs-you' })], [], emptySlots),
+      [stalled]
+    ),
+    '1 stalled (35m) · 1 waiting on you'
+  )
 })

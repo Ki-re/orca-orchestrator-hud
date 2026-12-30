@@ -1,4 +1,4 @@
-import { afterEach, assert, mockHost, mount, test, type TestPanel } from 'orca/testing'
+import { afterEach, assert, hostError, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import * as panel from './panel'
 import type { HudSnapshot } from './protocol'
 
@@ -145,13 +145,14 @@ test('renders empty state when no items or agents exist', async () => {
   }
   const host = mockHost({ requests: { 'hud.snapshot': () => emptySnap } })
   view = await mount(panel, { host })
-  assert.ok(view.find({ label: 'No open bot items' }))
+  assert.ok(view.find({ text: 'All clear · no open work' }))
+  assert.ok(view.find({ label: 'No open tasks' }))
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
   assert.deepEqual(view.refusals, [])
 })
 
-test('renders stalled callout, filters items, switches tabs, and triggers jump/PR actions', async () => {
+test('renders attention-first tasks, filters with recovery, cross-tab stall banner, and actions', async () => {
   const focused: unknown[] = []
   const host = mockHost({
     requests: {
@@ -165,14 +166,28 @@ test('renders stalled callout, filters items, switches tabs, and triggers jump/P
   })
   view = await mount(panel, { host })
 
-  assert.ok(view.find({ text: /1 stalled/ }))
+  // Live verdict answers the screen directly without duplicating a stall callout on Tasks.
+  assert.ok(view.find({ text: '1 stalled (35m) · 1 waiting on you' }))
+  assert.equal(view.find({ label: '1 stalled' }), null)
+  assert.ok(view.find({ text: 'Needs attention (2)' }))
   assert.ok(view.find({ text: 'APP-101 Fix retry backoff' }))
-
-  await view.type({ label: 'Filter items' }, 'schema')
-  assert.ok(view.find({ text: 'APP-102 Approve API schema' }))
+  // Waiting group starts collapsed while Needs attention items are present.
   assert.equal(view.find({ text: 'APP-103 Refactor cache keys' }), null)
 
-  await view.type({ label: 'Filter items' }, '', { replace: true })
+  await view.type({ label: 'Filter tasks' }, 'schema')
+  assert.ok(view.find({ text: 'APP-102 Approve API schema' }))
+  assert.equal(view.find({ text: 'APP-101 Fix retry backoff' }), null)
+
+  await view.type({ label: 'Filter tasks' }, 'no-such-task', { replace: true })
+  assert.ok(view.find({ label: 'No matching tasks' }))
+  await view.press({ text: 'Clear filters' })
+  assert.ok(view.find({ text: 'APP-101 Fix retry backoff' }))
+
+  await view.select({ label: 'Status' }, 'attention')
+  assert.ok(view.find({ text: 'APP-102 Approve API schema' }))
+  assert.equal(view.find({ text: 'APP-103 Refactor cache keys' }), null)
+  await view.select({ label: 'Status' }, 'all')
+
   await view.press({ text: 'APP-101' })
   assert.equal(host.callsOf('shell.openExternal').length, 1)
   assert.deepEqual(host.callsOf('shell.openExternal')[0], { url: 'https://linear.app/acme/issue/APP-101' })
@@ -183,19 +198,46 @@ test('renders stalled callout, filters items, switches tabs, and triggers jump/P
   await view.press({ text: 'Jump' })
   assert.equal(focused.length, 1)
 
+  // Moving off Tasks surfaces the compact stall callout.
   await view.select({ label: 'HUD sections' }, 'fleet')
+  assert.ok(view.find({ label: '1 stalled' }))
   assert.ok(view.find({ text: 'APP-104 lead' }))
   await view.press({ text: 'APP-104' })
   assert.equal(host.callsOf('shell.openExternal').length, 3)
 
   await view.select({ label: 'HUD sections' }, 'slots')
-  assert.ok(view.find({ text: /3\/6 running/ }))
+  assert.ok(view.find({ text: '3 of 6 running' }))
   await view.press({ text: 's1: APP-101' })
   assert.equal(host.callsOf('shell.openExternal').length, 4)
 
   await view.select({ label: 'HUD sections' }, 'automations')
-  assert.deepEqual(view.rowsOf({ label: 'Automations' }), ['auto-1'])
+  assert.ok(view.find({ text: '1 enabled · 0 paused' }))
+  assert.deepEqual(view.rowsOf({ label: 'Schedules' }), ['auto-1'])
 
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.deepEqual(view.refusals, [])
+})
+
+test('offers retry when initial snapshot fails', async () => {
+  let attempts = 0
+  const host = mockHost({
+    requests: {
+      'hud.snapshot': () => {
+        attempts += 1
+        throw hostError('unavailable', 'Worker restarting')
+      },
+      'hud.refresh': () => {
+        attempts += 1
+        return sampleSnapshot
+      }
+    }
+  })
+  view = await mount(panel, { host })
+  assert.ok(view.find({ label: 'Could not load status' }))
+  await view.press({ text: 'Retry' })
+  assert.equal(attempts, 2)
+  assert.ok(view.find({ text: 'APP-101 Fix retry backoff' }))
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
   assert.deepEqual(view.refusals, [])
