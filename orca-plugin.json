@@ -12,6 +12,18 @@
   "homepage": "https://github.com/Ki-re/orca-orchestrator-hud",
   "license": "MIT",
   "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/cover.jpg",
+    "alt": "Orchestrator HUD plugin cover showing live status bar counts and bot item cards"
+  },
+  "screenshots": [
+    {
+      "path": "assets/preview.jpg",
+      "alt": "Orchestrator HUD sidebar panel showing KPI counters, a stall alert callout, bot items with issue and PR links, and the live status bar pill",
+      "caption": "Live bot items, stall alerts, fleet activity, and status bar pill in Orca",
+      "theme": "dark"
+    }
+  ],
   "engines": {
     "orca": ">=1.4.300"
   },

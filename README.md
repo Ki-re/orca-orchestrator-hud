@@ -1,21 +1,32 @@
+![Orchestrator HUD](./assets/cover.jpg)
+
 # Orchestrator HUD
 
-A lightweight Orca plugin that gives you an always-visible control room for Orca bots, parallel coding agents, stalled tasks, scheduled automations, and optional local dev-stack slot pools.
+A lightweight, local-only control room for **Orca** bots and parallel coding agents. Stop switching across terminals, polling your orchestrator for status, or discovering three hours later that an agent stalled out.
 
-## Features
+Orchestrator HUD keeps live progress, stalled-work alerts, issue links, PR links, and optional dev-stack slot capacity one glance away in Orca's status bar and sidebar.
 
-- **Status bar pill:** Shows live counts (`stalled · needs you · working · waiting · slots`) right in Orca's status bar, color-coded by urgency. Click it or press `Cmd+Shift+O` (`Ctrl+Shift+O`) to open/refresh.
-- **Bot Items view:** Searchable, filterable list of open bot items with issue-tracker links (Linear, Jira, GitHub/GitLab), PR links, latest stage note/comment, relative age, and one-click **Jump** to the linked workspace or terminal.
-- **Fleet activity view:** Live chat and terminal agents sorted by attention priority (`blocked`/`waiting` first, then `working`), showing branch, stage comment, last assistant message, token count (when reported), and **Open**.
-- **Stall detection & alerts:** Flags `in-progress` items with no matching active agent past a configurable threshold, highlights them in a callout, and sends a deduplicated desktop notification once per stall or new `Needs you` item.
-- **Optional slot-pool tab:** Point `slotCommand` (e.g. `make status`) and `slotWorkingDir` at any script returning JSON or a whitespace-aligned table to track slot utilization against `maxSlots`.
-- **Automations tab:** Displays scheduled and event-driven automations with next/last run times.
+## Preview
+
+![Orchestrator HUD preview](./assets/preview.jpg)
+
+*Example view showing KPI counters, a stalled-task callout with one-click jump, filterable bot items linked to issues and PRs, and the color-coded status bar pill.*
+
+## What it does
+
+- **Always-visible status bar pill:** Displays live counts (`stalled · needs you · working · waiting · slots`) right in Orca's status bar, color-coded by urgency (red for stalled, amber for needs you, green for working). Click it or press `Cmd+Shift+O` (`Ctrl+Shift+O`) to open and refresh.
+- **Bot Items control room:** Searchable, filterable list of open bot items with truthful status badges (`Needs you`, `In progress`, `Waiting`, `Stalled`), latest note or milestone comment, relative timestamps, one-click issue and PR buttons, and **Jump** to the linked workspace or terminal.
+- **Live Fleet view:** Lists active chat and terminal agents sorted by attention priority (`blocked`/`waiting` first, then `working`), with branch, worktree stage comment, last assistant message preview, session token count (when reported by Orca), and **Open**.
+- **Stall detection & deduplicated alerts:** Automatically flags `in-progress` items with no matching active agent past your threshold, highlights them in a callout banner, and sends one deduplicated desktop notification per stall or new `Needs you` item (persisted in plugin storage so reloads do not re-spam).
+- **Issue-tracker linking:** Auto-detects **Linear**, **Jira**, **GitHub**, and **GitLab** issue URLs on bot items, workspaces, and slots. Also supports an optional `issueUrlTemplate` setting (using `{key}`) to turn key-only tickets like `APP-42` into one-click links.
+- **Optional Slot-Pool tab:** Point `slotCommand` (for example `make status`) and `slotWorkingDir` at any command emitting JSON or a whitespace-aligned table to track slot usage, leases, reserved slots, and capacity against `maxSlots`.
+- **Automations tab:** Lists scheduled and event-driven Orca automations with enabled state, schedule, and live relative next-run times.
 
 ## Installation
 
 ### From the Orca Plugin Directory
 
-Browse `https://www.onorca.dev/plugins/Ki-re/orca-orchestrator-hud` or install directly via Git URL in **Settings → Plugins**:
+Open `https://www.onorca.dev/plugins/Ki-re/orca-orchestrator-hud`, or install directly from the Git repository under **Settings → Plugins**:
 
 ```text
 https://github.com/Ki-re/orca-orchestrator-hud
@@ -25,7 +36,7 @@ https://github.com/Ki-re/orca-orchestrator-hud
 
 ```bash
 orca plugin dev load /path/to/orca-orchestrator-hud --json
-# Review the printed access list, then re-run with --approve <fingerprint>
+# Review the printed capabilities, then re-run with --approve <fingerprint>
 orca plugin open local.orchestrator-hud --panel hud
 ```
 
@@ -35,28 +46,42 @@ Configure under **Settings → Plugins → Orchestrator HUD**:
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| `botFilter` | `""` | Track all bots (empty) or one bot name |
+| `botFilter` | `""` | Track all bots (empty) or limit item tracking to one bot name |
 | `pollIntervalSeconds` | `20` | Refresh interval in seconds (5–300) |
-| `stallThresholdMinutes` | `25` | Minutes without active progress before flagging a stall |
-| `notifyOnStall` | `true` | Deduplicated desktop alert when an item stalls |
-| `notifyOnNeedsYou` | `true` | Deduplicated desktop alert for new Needs You items |
-| `slotCommand` | `""` | Optional status command (JSON or table output) |
-| `slotWorkingDir` | `""` | Optional working directory for `slotCommand` |
-| `maxSlots` | `0` | Optional capacity limit for progress bar & status bar pill |
-| `issueUrlTemplate` | `""` | Optional URL template (with `{key}`) to link detected issue keys like `APP-42` to Linear, Jira, or another tracker |
+| `stallThresholdMinutes` | `25` | Minutes without active progress before flagging a stall (5–240) |
+| `notifyOnStall` | `true` | Deduplicated desktop alert when an `in-progress` item stalls |
+| `notifyOnNeedsYou` | `true` | Deduplicated desktop alert for new `Needs you` items |
+| `slotCommand` | `""` | Optional command that outputs JSON or a status table for local slot pools |
+| `slotWorkingDir` | `""` | Optional working directory for `slotCommand` (supports leading `~/`) |
+| `maxSlots` | `0` | Optional capacity limit for the progress bar and status bar pill (`0` disables) |
+| `issueUrlTemplate` | `""` | Optional URL template (with `{key}`) to link detected issue keys like `APP-42` |
 
-### Slot status JSON format
+### Slot status formats
 
-If your `slotCommand` outputs JSON, return either an array or `{ "slots": [...] }`:
+Your `slotCommand` can return either JSON (an array or `{ "slots": [...] }`):
 
 ```json
 {
   "slots": [
     { "slot": "s1", "status": "running", "holder": "alice", "task": "APP-42" },
-    { "slot": "s2", "status": "stopped", "holder": "", "task": "" }
+    { "slot": "s2", "status": "running", "holder": "base", "task": "shared" },
+    { "slot": "s3", "status": "stopped", "holder": "", "task": "" }
   ]
 }
 ```
+
+or a whitespace-separated status table:
+
+```text
+SLOT   STATUS    HOLDER   TASK
+s1     running   alice    APP-42
+s2     running   base     shared
+s3     stopped   -        -
+```
+
+## Privacy & local execution
+
+Orchestrator HUD runs strictly on your machine using Orca's local host APIs, local Orca CLI commands, and your optional `slotCommand`. It makes **zero external network requests** and stores only notification deduplication keys in Orca's plugin storage. External issue and PR links open only when you click them.
 
 ## Development
 
