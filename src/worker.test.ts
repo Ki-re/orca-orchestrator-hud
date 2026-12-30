@@ -1,0 +1,224 @@
+import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import type { CommandRunner } from './cli'
+import { createWorkerController } from './worker'
+import * as workerMain from './worker'
+
+const NOW = 1_700_010_000_000
+const MIN = 60_000
+
+function fakeRunner(responses: Record<string, { ok: boolean; stdout: string; error?: string }>): CommandRunner {
+  return async (file, args) => {
+    const key = args.length > 0 ? `${file} ${args.join(' ')}` : file
+    for (const [pattern, res] of Object.entries(responses)) {
+      if (key.includes(pattern)) {
+        return { ok: res.ok, stdout: res.stdout, error: res.error ?? null }
+      }
+    }
+    return { ok: false, stdout: '', error: `unmatched command: ${key}` }
+  }
+}
+
+test('worker module activates cleanly and exposes handlers without refusals', async () => {
+  const host = mockHost({
+    settings: {
+      botFilter: 'Coordinator',
+      pollIntervalSeconds: 60,
+      stallThresholdMinutes: 25,
+      notifyOnStall: true,
+      notifyOnNeedsYou: true,
+      slotCommand: '',
+      slotWorkingDir: '',
+      maxSlots: 0
+    },
+    results: {
+      'workspace.list': { workspaces: [], truncated: false },
+      'agents.list': { agents: [] },
+      'automation.list': { automations: [], truncated: false },
+      'agent.listSessions': { sessions: [], truncated: false },
+      'statusBar.update': { ok: true }
+    }
+  })
+  const worker = await mountWorker(workerMain, { host })
+  const snap = await worker.request('hud.snapshot')
+  assert.ok(snap.updatedAt > 0)
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
+
+test('controller merges bot items, slots, stall notifications, and live agent events', async () => {
+  const posted: Array<{ event: string; payload: unknown }> = []
+  const statusCalls: unknown[] = []
+  const notifyCalls: unknown[] = []
+  const focusCalls: unknown[] = []
+  const storage = new Map<string, unknown>()
+  const requestHandlers = new Map<string, (input: unknown, ctx: unknown) => Promise<unknown>>()
+  const eventHandlers = new Map<string, (payload: unknown) => void>()
+
+  const mockOrca = {
+    api: { major: 1, minor: 10 },
+    grantedCapabilities: [],
+    log: () => {},
+    storage: {
+      get: async (key: string) => storage.get(key) ?? null,
+      set: async (key: string, value: unknown) => {
+        storage.set(key, value)
+      },
+      delete: async (key: string) => {
+        storage.delete(key)
+      },
+      keys: async () => [...storage.keys()],
+      onDidChange: () => ({ dispose() {} })
+    },
+    settings: {
+      get: async () => ({
+        botFilter: 'Coordinator',
+        pollIntervalSeconds: 60,
+        stallThresholdMinutes: 25,
+        notifyOnStall: true,
+        notifyOnNeedsYou: true,
+        slotCommand: 'slots-cli status',
+        slotWorkingDir: '',
+        maxSlots: 4
+      }),
+      set: async () => {},
+      onDidChange: () => ({ dispose() {} })
+    },
+    secrets: {
+      get: async () => null,
+      set: async () => {},
+      delete: async () => {}
+    },
+    commands: {
+      register: () => ({ dispose() {} })
+    },
+    events: {
+      on: (event: string, handler: (payload: unknown) => void) => {
+        eventHandlers.set(event, handler)
+        return { dispose() {} }
+      }
+    },
+    hooks: {
+      on: () => ({ dispose() {} })
+    },
+    panels: {
+      handle: (name: string, handler: (input: unknown, ctx: unknown) => Promise<unknown>) => {
+        requestHandlers.set(name, handler)
+        return { dispose() {} }
+      },
+      post: (event: string, payload: unknown) => {
+        posted.push({ event, payload })
+      }
+    },
+    host: {
+      has: () => true,
+      call: async (method: string, params?: unknown) => {
+        if (method === 'workspace.list') {
+          return {
+            workspaces: [{ id: 'ws-1', kind: 'worktree', name: 'slot-1', path: '/tmp/s1', branch: 'dev/app-1', hostId: 'local' }],
+            truncated: false
+          }
+        }
+        if (method === 'agents.list') return { agents: [] }
+        if (method === 'automation.list') return { automations: [], truncated: false }
+        if (method === 'agent.listSessions') return { sessions: [], truncated: false }
+        if (method === 'statusBar.update') {
+          statusCalls.push(params)
+          return { ok: true }
+        }
+        if (method === 'notifications.show') {
+          notifyCalls.push(params)
+          return { delivered: true }
+        }
+        if (method === 'terminal.focus') {
+          focusCalls.push(params)
+          return { focused: true }
+        }
+        if (method === 'workspace.open') return { opened: true }
+        return { ok: true }
+      }
+    }
+  } as unknown as Parameters<typeof createWorkerController>[0]
+
+  const runner = fakeRunner({
+    'bot item list': {
+      ok: true,
+      stdout: JSON.stringify({
+        ok: true,
+        result: {
+          items: [
+            {
+              number: 1,
+              title: 'APP-1 Fix login timeout',
+              status: 'in-progress',
+              updatedAt: NOW - 40 * MIN,
+              links: ['https://github.com/acme/app/pull/42', 'dispatch:d-1']
+            },
+            {
+              number: 2,
+              title: 'APP-2 Choose migration order',
+              status: 'needs-you',
+              note: 'Approve approach?',
+              updatedAt: NOW - 5 * MIN
+            }
+          ]
+        }
+      })
+    },
+    'worktree ps': {
+      ok: true,
+      stdout: JSON.stringify({
+        ok: true,
+        result: {
+          worktrees: [
+            { id: 'ws-1', displayName: 'slot-1', branch: 'dev/app-1', comment: 'Debugging', agents: [{ dispatchId: 'dispatch:d-1' }] }
+          ]
+        }
+      })
+    },
+    'agent list': { ok: true, stdout: JSON.stringify({ ok: true, result: [] }) },
+    'slots-cli status': {
+      ok: true,
+      stdout: 'SLOT  STATUS   HOLDER  TASK\ns1    running  alice   APP-1\ns2    stopped  -       -'
+    }
+  })
+
+  const controller = createWorkerController(mockOrca, {
+    runner,
+    cliPath: 'orca-test',
+    now: () => NOW,
+    enablePolling: false
+  })
+
+  const first = await controller.refresh()
+  assert.equal(first.summary.stalled, 1)
+  assert.equal(first.summary.needsYou, 1)
+  assert.equal(first.summary.slotsRunning, 1)
+  assert.equal(first.items[0].workspaceId, 'ws-1')
+  assert.equal(notifyCalls.length, 2)
+
+  // Second refresh must deduplicate existing stall/needs-you alerts.
+  await controller.refresh()
+  assert.equal(notifyCalls.length, 2)
+
+  // A working agent status event clears the stall immediately.
+  eventHandlers.get('agent.status.changed')?.({
+    workspaceId: 'ws-1',
+    paneKey: 'p1',
+    terminalId: 't-1',
+    title: 'APP-1 lead',
+    state: 'working',
+    receivedAt: NOW
+  })
+  assert.equal(controller.getSnapshot().summary.stalled, 0)
+  assert.equal(controller.getSnapshot().summary.working, 1)
+
+  const focusHandler = requestHandlers.get('hud.focus')
+  assert.ok(focusHandler)
+  const focusRes = await focusHandler!({ workspaceId: 'ws-1', terminalId: 't-1' }, {})
+  assert.deepEqual(focusRes, { ok: true })
+  assert.equal(focusCalls.length, 1)
+  assert.ok(statusCalls.length > 0)
+  assert.ok(posted.length > 0)
+
+  controller.dispose()
+})

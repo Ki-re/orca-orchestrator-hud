@@ -1,0 +1,765 @@
+import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
+import {
+  defaultCommandRunner,
+  expandHome,
+  resolveOrcaCli,
+  splitCommand,
+  type CommandRunner
+} from './cli'
+import {
+  parseAgentList,
+  parseBotItems,
+  parseBotList,
+  parseSlotOutput,
+  parseWorktreePs,
+  type WorktreeHint
+} from './parsers'
+import type {
+  HudAutomation,
+  HudItem,
+  HudSettings,
+  HudSlotPool,
+  HudSnapshot,
+  HudWorkspaceAgent
+} from './protocol'
+import { applyStallDetection, buildSummary, formatStatusBar } from './stall'
+
+const STATUS_BAR_ITEM_ID = 'fleet-status'
+const NOTIFIED_STORAGE_KEY = 'notifiedKeys'
+
+const DEFAULT_SETTINGS: HudSettings = {
+  botFilter: '',
+  pollIntervalSeconds: 20,
+  stallThresholdMinutes: 25,
+  notifyOnStall: true,
+  notifyOnNeedsYou: true,
+  slotCommand: '',
+  slotWorkingDir: '',
+  maxSlots: 0
+}
+
+export type WorkerDeps = {
+  runner?: CommandRunner
+  cliPath?: string
+  now?: () => number
+  enablePolling?: boolean
+}
+
+function clampInt(value: unknown, fallback: number, min: number, max: number): number {
+  const num = typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : fallback
+  return Math.max(min, Math.min(max, num))
+}
+
+function parseSettings(raw: Record<string, JsonValue>): HudSettings {
+  return {
+    botFilter: typeof raw.botFilter === 'string' ? raw.botFilter.trim() : DEFAULT_SETTINGS.botFilter,
+    pollIntervalSeconds: clampInt(raw.pollIntervalSeconds, DEFAULT_SETTINGS.pollIntervalSeconds, 5, 300),
+    stallThresholdMinutes: clampInt(raw.stallThresholdMinutes, DEFAULT_SETTINGS.stallThresholdMinutes, 5, 240),
+    notifyOnStall: typeof raw.notifyOnStall === 'boolean' ? raw.notifyOnStall : DEFAULT_SETTINGS.notifyOnStall,
+    notifyOnNeedsYou: typeof raw.notifyOnNeedsYou === 'boolean' ? raw.notifyOnNeedsYou : DEFAULT_SETTINGS.notifyOnNeedsYou,
+    slotCommand: typeof raw.slotCommand === 'string' ? raw.slotCommand.trim() : DEFAULT_SETTINGS.slotCommand,
+    slotWorkingDir: typeof raw.slotWorkingDir === 'string' ? raw.slotWorkingDir.trim() : DEFAULT_SETTINGS.slotWorkingDir,
+    maxSlots: clampInt(raw.maxSlots, DEFAULT_SETTINGS.maxSlots, 0, 64)
+  }
+}
+
+function emptySlotPool(maxSlots: number, configured = false, error: string | null = null): HudSlotPool {
+  return { configured, running: 0, held: 0, free: 0, maxSlots, rows: [], error }
+}
+
+function emptySnapshot(now: number, settings: HudSettings): HudSnapshot {
+  return {
+    updatedAt: now,
+    summary: {
+      needsYou: 0,
+      inProgress: 0,
+      waiting: 0,
+      working: 0,
+      blockedAgents: 0,
+      stalled: 0,
+      slotsRunning: 0,
+      maxSlots: settings.maxSlots
+    },
+    items: [],
+    agents: [],
+    slots: emptySlotPool(settings.maxSlots, Boolean(settings.slotCommand)),
+    automations: [],
+    warnings: [],
+    settings: {
+      botFilter: settings.botFilter,
+      stallThresholdMinutes: settings.stallThresholdMinutes,
+      maxSlots: settings.maxSlots
+    }
+  }
+}
+
+function parseJsonSafe(text: string): unknown | null {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return null
+  }
+}
+
+function mergeHints(
+  items: HudItem[],
+  agents: HudWorkspaceAgent[],
+  hints: WorktreeHint[],
+  sessionTokensByWorkspace: Map<string, number>,
+  sessionTokensById: Map<string, number>
+): { items: HudItem[]; agents: HudWorkspaceAgent[] } {
+  const hintByWorkspaceId = new Map<string, WorktreeHint>()
+  const hintByBranch = new Map<string, WorktreeHint>()
+  const hintByDispatch = new Map<string, WorktreeHint>()
+
+  for (const hint of hints) {
+    if (hint.workspaceId) hintByWorkspaceId.set(hint.workspaceId, hint)
+    if (hint.branch) hintByBranch.set(hint.branch, hint)
+    for (const disp of hint.dispatchIds) hintByDispatch.set(disp, hint)
+  }
+
+  const enrichedAgents = agents.map((agent) => {
+    const hint =
+      (agent.workspaceId ? hintByWorkspaceId.get(agent.workspaceId) : undefined) ??
+      (agent.branch ? hintByBranch.get(agent.branch) : undefined)
+    const tokens =
+      (agent.sessionId ? sessionTokensById.get(agent.sessionId) : undefined) ??
+      (agent.workspaceId ? sessionTokensByWorkspace.get(agent.workspaceId) : undefined) ??
+      agent.totalTokens
+    return {
+      ...agent,
+      workspaceName: agent.workspaceName ?? hint?.name ?? null,
+      branch: agent.branch ?? hint?.branch ?? null,
+      stageComment: hint?.comment ?? agent.stageComment,
+      lastMessage: agent.lastMessage ?? hint?.lastSaid ?? null,
+      prUrl: agent.prUrl ?? hint?.prUrl ?? null,
+      totalTokens: tokens ?? null
+    }
+  })
+
+  const enrichedItems = items.map((item) => {
+    let workspaceId = item.workspaceId
+    let terminalId = item.terminalId
+    const prUrls = new Set(item.prUrls)
+
+    for (const disp of item.dispatchIds) {
+      const hint = hintByDispatch.get(disp)
+      if (!hint) continue
+      workspaceId ??= hint.workspaceId
+      if (hint.prUrl) prUrls.add(hint.prUrl)
+    }
+
+    if (!workspaceId) {
+      const issueKeys = item.title.match(/\b[A-Z]{2,10}-\d+\b/g) ?? []
+      if (issueKeys.length > 0) {
+        const matchedHint = hints.find((h) => {
+          const hay = `${h.name ?? ''} ${h.branch ?? ''} ${h.comment ?? ''} ${h.issueUrl ?? ''}`.toLowerCase()
+          return issueKeys.some((k) => hay.includes(k.toLowerCase()))
+        })
+        if (matchedHint) {
+          workspaceId = matchedHint.workspaceId
+          if (matchedHint.prUrl) prUrls.add(matchedHint.prUrl)
+        }
+      }
+    }
+
+    if (!terminalId && workspaceId) {
+      const liveAgent = enrichedAgents.find((a) => a.workspaceId === workspaceId && a.terminalId)
+      if (liveAgent?.terminalId) terminalId = liveAgent.terminalId
+    }
+
+    return {
+      ...item,
+      workspaceId,
+      terminalId,
+      prUrls: [...prUrls]
+    }
+  })
+
+  return { items: enrichedItems, agents: enrichedAgents }
+}
+
+function stateSortRank(state: HudWorkspaceAgent['state']): number {
+  if (state === 'blocked' || state === 'waiting') return 0
+  if (state === 'working') return 1
+  if (state === 'done') return 2
+  return 3
+}
+
+function itemSortRank(item: HudItem): number {
+  if (item.stalled) return 0
+  if (item.status === 'needs-you') return 1
+  if (item.status === 'in-progress') return 2
+  if (item.status === 'waiting') return 3
+  return 4
+}
+
+export type WorkerController = {
+  refresh(): Promise<HudSnapshot>
+  getSnapshot(): HudSnapshot
+  dispose(): void
+}
+
+export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {}): WorkerController {
+  const runner = deps.runner ?? defaultCommandRunner
+  const cliPath = deps.cliPath ?? resolveOrcaCli()
+  const now = deps.now ?? (() => Date.now())
+  const enablePolling = deps.enablePolling ?? true
+
+  let settings: HudSettings = { ...DEFAULT_SETTINGS }
+  let snapshot: HudSnapshot = emptySnapshot(now(), settings)
+  let inFlight: Promise<HudSnapshot> | null = null
+  let pollTimer: ReturnType<typeof setInterval> | null = null
+  let disposed = false
+  let notifiedLoaded = false
+  let notifiedKeys = new Set<string>()
+  const disposables: { dispose(): void }[] = []
+
+  async function loadNotifiedKeys(): Promise<void> {
+    if (notifiedLoaded) return
+    notifiedLoaded = true
+    try {
+      const stored = await orca.storage.get(NOTIFIED_STORAGE_KEY)
+      if (Array.isArray(stored)) {
+        notifiedKeys = new Set(stored.filter((entry): entry is string => typeof entry === 'string'))
+      }
+    } catch {
+      notifiedKeys = new Set()
+    }
+  }
+
+  async function saveNotifiedKeys(): Promise<void> {
+    try {
+      await orca.storage.set(NOTIFIED_STORAGE_KEY, [...notifiedKeys])
+    } catch {
+      // Non-fatal: notifications still work in-memory for this session.
+    }
+  }
+
+  async function updateStatusBar(next: HudSnapshot): Promise<void> {
+    if (!orca.host.has('statusBar.update')) return
+    const view = formatStatusBar(next.summary)
+    try {
+      await orca.host.call('statusBar.update', {
+        id: STATUS_BAR_ITEM_ID,
+        text: view.text,
+        tone: view.tone,
+        tooltip: view.tooltip,
+        visible: true
+      })
+    } catch (err) {
+      orca.log(`statusBar.update failed: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  async function maybeNotify(next: HudSnapshot): Promise<void> {
+    await loadNotifiedKeys()
+    const activeKeys = new Set<string>()
+    let dirty = false
+
+    for (const item of next.items) {
+      if (settings.notifyOnStall && item.stalled) {
+        const key = `stall:${item.bot}:${item.id}`
+        activeKeys.add(key)
+        if (!notifiedKeys.has(key)) {
+          notifiedKeys.add(key)
+          dirty = true
+          if (orca.host.has('notifications.show')) {
+            try {
+              await orca.host.call('notifications.show', {
+                title: `Stalled: ${item.title}`,
+                body: item.stallReason ?? `No active agent seen for ${item.stallMinutes}m.`
+              })
+            } catch {
+              // Ignore desktop notification failures.
+            }
+          }
+        }
+      }
+      if (settings.notifyOnNeedsYou && item.status === 'needs-you') {
+        const key = `needs-you:${item.bot}:${item.id}`
+        activeKeys.add(key)
+        if (!notifiedKeys.has(key)) {
+          notifiedKeys.add(key)
+          dirty = true
+          if (orca.host.has('notifications.show')) {
+            try {
+              await orca.host.call('notifications.show', {
+                title: `Needs you: ${item.title}`,
+                body: item.note ?? `Open ${item.bot} to answer this item.`
+              })
+            } catch {
+              // Ignore desktop notification failures.
+            }
+          }
+        }
+      }
+    }
+
+    for (const existing of [...notifiedKeys]) {
+      if (!activeKeys.has(existing)) {
+        notifiedKeys.delete(existing)
+        dirty = true
+      }
+    }
+    if (dirty) await saveNotifiedKeys()
+  }
+
+  function publish(next: HudSnapshot): void {
+    snapshot = next
+    orca.panels.post('hud.updated', next)
+  }
+
+  function recomputeFromCurrent(mutator?: (items: HudItem[], agents: HudWorkspaceAgent[]) => { items: HudItem[]; agents: HudWorkspaceAgent[] }): void {
+    const base = mutator ? mutator(snapshot.items, snapshot.agents) : { items: snapshot.items, agents: snapshot.agents }
+    const detected = applyStallDetection(base.items, base.agents, settings.stallThresholdMinutes, now())
+    const sortedItems = [...detected.items].sort((a, b) => itemSortRank(a) - itemSortRank(b) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+    const sortedAgents = [...detected.agents].sort((a, b) => stateSortRank(a.state) - stateSortRank(b.state) || b.stateStartedAt - a.stateStartedAt)
+    const next: HudSnapshot = {
+      ...snapshot,
+      updatedAt: now(),
+      items: sortedItems,
+      agents: sortedAgents,
+      summary: buildSummary(sortedItems, sortedAgents, snapshot.slots),
+      settings: {
+        botFilter: settings.botFilter,
+        stallThresholdMinutes: settings.stallThresholdMinutes,
+        maxSlots: settings.maxSlots
+      }
+    }
+    publish(next)
+    void updateStatusBar(next)
+  }
+
+  async function runCliJson(args: readonly string[], warnings: string[], label: string): Promise<unknown | null> {
+    const res = await runner(cliPath, args, { timeoutMs: 8000 })
+    if (!res.ok) {
+      if (res.error && !res.error.includes('runtime_access_denied')) {
+        warnings.push(`${label}: ${res.error}`)
+      }
+      return null
+    }
+    const parsed = parseJsonSafe(res.stdout)
+    if (parsed === null && res.stdout.trim().length > 0) {
+      warnings.push(`${label}: returned non-JSON output`)
+    }
+    return parsed
+  }
+
+  async function loadHostData(): Promise<{
+    workspaces: Array<{
+      id: string
+      name: string
+      branch: string | null
+      status?: { state: 'working' | 'permission' | 'done' | 'active' | 'inactive'; lastActivityAt: number | null }
+    }>
+    hostAgents: HudWorkspaceAgent[]
+    automations: HudAutomation[]
+    tokensByWorkspace: Map<string, number>
+    tokensBySession: Map<string, number>
+  }> {
+    let workspaces: Array<{
+      id: string
+      name: string
+      branch: string | null
+      status?: { state: 'working' | 'permission' | 'done' | 'active' | 'inactive'; lastActivityAt: number | null }
+    }> = []
+    const hostAgents: HudWorkspaceAgent[] = []
+    let automations: HudAutomation[] = []
+    const tokensByWorkspace = new Map<string, number>()
+    const tokensBySession = new Map<string, number>()
+
+    if (orca.host.has('workspace.list')) {
+      try {
+        const res = await orca.host.call('workspace.list', { includeStatus: true })
+        workspaces = res.workspaces.map((ws) => ({
+          id: ws.id,
+          name: ws.name,
+          branch: ws.branch,
+          status: ws.status ? { state: ws.status.state, lastActivityAt: ws.status.lastActivityAt } : undefined
+        }))
+      } catch {
+        // Leave empty if unavailable.
+      }
+    }
+
+    if (orca.host.has('agents.list')) {
+      const canQueryByWorkspace = orca.api.minor >= 10 && workspaces.length > 0
+      const targets = canQueryByWorkspace ? workspaces.slice(0, 20).map((ws) => ws.id) : [undefined]
+      const seen = new Set<string>()
+      for (const workspaceId of targets) {
+        try {
+          const res = await orca.host.call('agents.list', workspaceId ? { workspaceId } : undefined)
+          const wsMeta = workspaceId ? workspaces.find((ws) => ws.id === workspaceId) : undefined
+          for (const a of res.agents) {
+            const key = a.sessionId ?? a.terminalId ?? `${workspaceId ?? 'focused'}:${a.title ?? a.agent ?? 'agent'}`
+            if (seen.has(key)) continue
+            seen.add(key)
+            hostAgents.push({
+              id: key,
+              workspaceId: workspaceId ?? null,
+              workspaceName: wsMeta?.name ?? null,
+              branch: wsMeta?.branch ?? null,
+              terminalId: a.terminalId,
+              sessionId: a.sessionId ?? null,
+              agent: a.agent,
+              title: a.title ?? a.task?.title ?? null,
+              state: a.state,
+              stateStartedAt: a.stateStartedAt,
+              stageComment: null,
+              lastMessage: null,
+              prUrl: null,
+              totalTokens: null,
+              stalled: false,
+              stallMinutes: 0
+            })
+          }
+        } catch {
+          // Ignore individual workspace read errors.
+        }
+      }
+    }
+
+    if (orca.host.has('automation.list')) {
+      try {
+        const res = await orca.host.call('automation.list')
+        automations = res.automations.map((auto) => ({
+          id: auto.id,
+          name: auto.name,
+          agent: auto.agent,
+          schedule: auto.schedule,
+          timezone: auto.timezone,
+          enabled: auto.enabled,
+          nextRunAt: auto.nextRunAt,
+          lastRunAt: auto.lastRunAt
+        }))
+      } catch {
+        // Leave empty if unavailable.
+      }
+    }
+
+    if (orca.host.has('agent.listSessions')) {
+      try {
+        const res = await orca.host.call('agent.listSessions', { limit: 50 })
+        for (const s of res.sessions) {
+          if (s.totalTokens > 0) {
+            tokensBySession.set(s.sessionId, s.totalTokens)
+            if (s.workspaceId && !tokensByWorkspace.has(s.workspaceId)) {
+              tokensByWorkspace.set(s.workspaceId, s.totalTokens)
+            }
+          }
+        }
+      } catch {
+        // Leave empty if unavailable.
+      }
+    }
+
+    return { workspaces, hostAgents, automations, tokensByWorkspace, tokensBySession }
+  }
+
+  async function loadCliData(warnings: string[]): Promise<{
+    items: HudItem[]
+    cliAgents: HudWorkspaceAgent[]
+    hints: WorktreeHint[]
+    slots: HudSlotPool
+  }> {
+    const items: HudItem[] = []
+    const targetBots: string[] = []
+    if (settings.botFilter) {
+      targetBots.push(settings.botFilter)
+    } else {
+      const botListRaw = await runCliJson(['bot', 'list', '--json'], warnings, 'bot list')
+      if (botListRaw !== null) targetBots.push(...parseBotList(botListRaw))
+    }
+
+    const [worktreeRaw, agentListRaw, slotPool] = await Promise.all([
+      runCliJson(['worktree', 'ps', '--limit', '40', '--json'], warnings, 'worktree ps'),
+      runCliJson(['agent', 'list', '--json'], warnings, 'agent list'),
+      loadSlots(warnings)
+    ])
+
+    for (const botName of targetBots) {
+      const raw = await runCliJson(['bot', 'item', 'list', '--bot', botName, '--json'], warnings, `items (${botName})`)
+      if (raw !== null) items.push(...parseBotItems(raw, botName))
+    }
+
+    const hints = worktreeRaw ? parseWorktreePs(worktreeRaw) : []
+    const cliAgents = agentListRaw ? parseAgentList(agentListRaw) : []
+    return { items, cliAgents, hints, slots: slotPool }
+  }
+
+  async function loadSlots(warnings: string[]): Promise<HudSlotPool> {
+    if (!settings.slotCommand) {
+      return emptySlotPool(settings.maxSlots, false, null)
+    }
+    const parts = splitCommand(settings.slotCommand)
+    if (parts.length === 0) {
+      return emptySlotPool(settings.maxSlots, true, 'Slot command is empty.')
+    }
+    const cwd = settings.slotWorkingDir ? expandHome(settings.slotWorkingDir) : undefined
+    const res = await runner(parts[0], parts.slice(1), { cwd, timeoutMs: 8000 })
+    if (!res.ok) {
+      const msg = res.error ?? 'Failed to run slot status command.'
+      warnings.push(`slots: ${msg}`)
+      return emptySlotPool(settings.maxSlots, true, msg)
+    }
+    return parseSlotOutput(res.stdout, settings.maxSlots, true)
+  }
+
+  function mergeAgents(primary: HudWorkspaceAgent[], secondary: HudWorkspaceAgent[]): HudWorkspaceAgent[] {
+    const byKey = new Map<string, HudWorkspaceAgent>()
+    for (const agent of secondary) {
+      byKey.set(agent.sessionId ?? agent.terminalId ?? agent.id, agent)
+    }
+    for (const agent of primary) {
+      const key = agent.sessionId ?? agent.terminalId ?? agent.id
+      const existing = byKey.get(key)
+      byKey.set(
+        key,
+        existing
+          ? {
+              ...existing,
+              ...agent,
+              lastMessage: agent.lastMessage ?? existing.lastMessage,
+              workspaceName: agent.workspaceName ?? existing.workspaceName,
+              branch: agent.branch ?? existing.branch
+            }
+          : agent
+      )
+    }
+    return [...byKey.values()]
+  }
+
+  async function refreshInternal(): Promise<HudSnapshot> {
+    try {
+      const rawSettings = await orca.settings.get()
+      settings = parseSettings(rawSettings)
+    } catch {
+      // Keep current settings if settings.get fails.
+    }
+
+    const warnings: string[] = []
+    const [hostData, cliData] = await Promise.all([loadHostData(), loadCliData(warnings)])
+
+    const combinedAgents = mergeAgents(cliData.cliAgents, hostData.hostAgents)
+    const hintMerged = mergeHints(
+      cliData.items,
+      combinedAgents,
+      cliData.hints,
+      hostData.tokensByWorkspace,
+      hostData.tokensBySession
+    )
+
+    // Surface workspaces marked working/permission even when agents.list omitted them.
+    for (const ws of hostData.workspaces) {
+      if (!ws.status || ws.status.state === 'inactive') continue
+      if (hintMerged.agents.some((a) => a.workspaceId === ws.id)) continue
+      if (ws.status.state === 'working' || ws.status.state === 'permission') {
+        hintMerged.agents.push({
+          id: `ws:${ws.id}`,
+          workspaceId: ws.id,
+          workspaceName: ws.name,
+          branch: ws.branch,
+          terminalId: null,
+          sessionId: null,
+          agent: null,
+          title: ws.name,
+          state: ws.status.state === 'permission' ? 'blocked' : 'working',
+          stateStartedAt: ws.status.lastActivityAt ?? now(),
+          stageComment: null,
+          lastMessage: null,
+          prUrl: null,
+          totalTokens: hostData.tokensByWorkspace.get(ws.id) ?? null,
+          stalled: false,
+          stallMinutes: 0
+        })
+      }
+    }
+
+    const detected = applyStallDetection(
+      hintMerged.items,
+      hintMerged.agents,
+      settings.stallThresholdMinutes,
+      now()
+    )
+    const sortedItems = [...detected.items].sort(
+      (a, b) => itemSortRank(a) - itemSortRank(b) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0)
+    )
+    const sortedAgents = [...detected.agents].sort(
+      (a, b) => stateSortRank(a.state) - stateSortRank(b.state) || b.stateStartedAt - a.stateStartedAt
+    )
+
+    const next: HudSnapshot = {
+      updatedAt: now(),
+      summary: buildSummary(sortedItems, sortedAgents, cliData.slots),
+      items: sortedItems,
+      agents: sortedAgents,
+      slots: cliData.slots,
+      automations: hostData.automations,
+      warnings,
+      settings: {
+        botFilter: settings.botFilter,
+        stallThresholdMinutes: settings.stallThresholdMinutes,
+        maxSlots: settings.maxSlots
+      }
+    }
+
+    publish(next)
+    await updateStatusBar(next)
+    await maybeNotify(next)
+    return next
+  }
+
+  function refresh(): Promise<HudSnapshot> {
+    if (disposed) return Promise.resolve(snapshot)
+    if (!inFlight) {
+      inFlight = refreshInternal().finally(() => {
+        inFlight = null
+      })
+    }
+    return inFlight
+  }
+
+  function schedulePolling(): void {
+    if (pollTimer) {
+      clearInterval(pollTimer)
+      pollTimer = null
+    }
+    if (!enablePolling || disposed) return
+    const ms = settings.pollIntervalSeconds * 1000
+    pollTimer = setInterval(() => {
+      void refresh()
+    }, ms)
+    pollTimer.unref?.()
+  }
+
+  // Register panel handlers.
+  disposables.push(orca.panels.handle('hud.snapshot', async () => snapshot))
+  disposables.push(orca.panels.handle('hud.refresh', async () => refresh()))
+  disposables.push(
+    orca.panels.handle('hud.focus', async ({ workspaceId, terminalId }) => {
+      if (terminalId && orca.host.has('terminal.focus')) {
+        try {
+          const res = await orca.host.call('terminal.focus', { terminalId })
+          if (res.focused) return { ok: true }
+        } catch {
+          // Fall back to workspace.open below.
+        }
+      }
+      if (workspaceId && orca.host.has('workspace.open')) {
+        try {
+          await orca.host.call('workspace.open', { workspaceId })
+          return { ok: true }
+        } catch (err) {
+          return { ok: false, reason: err instanceof Error ? err.message : String(err) }
+        }
+      }
+      return { ok: false, reason: 'No matching workspace or terminal available.' }
+    })
+  )
+
+  // Register commands.
+  disposables.push(
+    orca.commands.register('orchestrator-hud.open', async () => {
+      void refresh()
+      if (orca.host.has('commands.run')) {
+        try {
+          await orca.host.call('commands.run', { action: 'sidebar.right.toggle' })
+        } catch {
+          // Non-fatal if desktop window is unavailable.
+        }
+      }
+      return 'Orchestrator HUD refreshed.'
+    })
+  )
+  disposables.push(
+    orca.commands.register('orchestrator-hud.refresh', async () => {
+      const next = await refresh()
+      return formatStatusBar(next.summary).text
+    })
+  )
+
+  // Live event listeners.
+  disposables.push(
+    orca.events.on('agent.status.changed', (payload) => {
+      const wsId = payload.workspaceListId ?? payload.workspaceId
+      const targetId = payload.sessionId ?? payload.terminalId ?? payload.paneKey
+      recomputeFromCurrent((items, agents) => {
+        const idx = agents.findIndex(
+          (a) =>
+            (payload.terminalId && a.terminalId === payload.terminalId) ||
+            (payload.sessionId && a.sessionId === payload.sessionId) ||
+            a.id === targetId
+        )
+        const nextAgents = [...agents]
+        if (idx >= 0) {
+          nextAgents[idx] = {
+            ...nextAgents[idx],
+            workspaceId: nextAgents[idx].workspaceId ?? wsId,
+            terminalId: payload.terminalId ?? nextAgents[idx].terminalId,
+            sessionId: payload.sessionId ?? nextAgents[idx].sessionId,
+            title: payload.title ?? nextAgents[idx].title,
+            state: payload.state,
+            stateStartedAt: payload.mainAgent?.stateStartedAt ?? payload.receivedAt
+          }
+        } else {
+          nextAgents.push({
+            id: targetId,
+            workspaceId: wsId,
+            workspaceName: null,
+            branch: null,
+            terminalId: payload.terminalId ?? null,
+            sessionId: payload.sessionId ?? null,
+            agent: null,
+            title: payload.title ?? 'Agent',
+            state: payload.state,
+            stateStartedAt: payload.mainAgent?.stateStartedAt ?? payload.receivedAt,
+            stageComment: null,
+            lastMessage: null,
+            prUrl: null,
+            totalTokens: null,
+            stalled: false,
+            stallMinutes: 0
+          })
+        }
+        return { items, agents: nextAgents }
+      })
+    })
+  )
+  disposables.push(orca.events.on('workspace.created', () => void refresh()))
+  disposables.push(orca.events.on('workspace.removed', () => void refresh()))
+  disposables.push(orca.events.on('workspace.changed', () => void refresh()))
+
+  disposables.push(
+    orca.settings.onDidChange(() => {
+      void refresh().then(() => schedulePolling())
+    })
+  )
+
+  void refresh().then(() => schedulePolling())
+
+  return {
+    refresh,
+    getSnapshot: () => snapshot,
+    dispose: () => {
+      disposed = true
+      if (pollTimer) {
+        clearInterval(pollTimer)
+        pollTimer = null
+      }
+      for (const d of disposables) d.dispose()
+    }
+  }
+}
+
+let activeController: WorkerController | null = null
+
+export default function activate(orca: OrcaWorkerApi): void {
+  activeController?.dispose()
+  activeController = createWorkerController(orca)
+}
+
+export function deactivate(): void {
+  activeController?.dispose()
+  activeController = null
+}

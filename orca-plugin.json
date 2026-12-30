@@ -1,0 +1,169 @@
+{
+  "manifestVersion": 2,
+  "id": "orchestrator-hud",
+  "name": "Orchestrator HUD",
+  "version": "0.1.0",
+  "description": "Live status bar pill, bot-item control room, fleet activity monitor, stall detector, and optional slot-pool watcher for Orca bots and coding agents.",
+  "author": {
+    "name": "Erik Batiste",
+    "url": "https://github.com/erikbatiste"
+  },
+  "repository": "https://github.com/erikbatiste/orca-orchestrator-hud",
+  "homepage": "https://github.com/erikbatiste/orca-orchestrator-hud",
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "automation:read"
+    },
+    {
+      "kind": "history:read"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ],
+  "contributes": {
+    "panels": [
+      {
+        "id": "hud",
+        "title": "Orchestrator HUD",
+        "icon": "activity",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "fleet-status",
+        "text": "HUD: idle",
+        "icon": "activity",
+        "tone": "neutral",
+        "tooltip": "Orchestrator HUD — click to open",
+        "alignment": "right",
+        "command": "orchestrator-hud.open"
+      }
+    ],
+    "commands": [
+      {
+        "id": "orchestrator-hud.open",
+        "title": "Open Orchestrator HUD",
+        "when": "global"
+      },
+      {
+        "id": "orchestrator-hud.refresh",
+        "title": "Refresh Orchestrator HUD",
+        "when": "global"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "orchestrator-hud.open",
+        "key": "Mod+Shift+O",
+        "when": "global"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
+      },
+      {
+        "on": "workspace.changed"
+      }
+    ],
+    "settings": [
+      {
+        "key": "botFilter",
+        "title": "Bot filter",
+        "description": "Limit item tracking to one bot name, or leave empty to track all bots.",
+        "type": "string",
+        "default": "",
+        "placeholder": "All bots (or one bot name)"
+      },
+      {
+        "key": "pollIntervalSeconds",
+        "title": "Refresh interval (seconds)",
+        "description": "How often to poll bot items, live agents, automations, and optional slot status.",
+        "type": "integer",
+        "default": 20,
+        "minimum": 5,
+        "maximum": 300
+      },
+      {
+        "key": "stallThresholdMinutes",
+        "title": "Stall threshold (minutes)",
+        "description": "Flag an in-progress item or blocked agent after this many minutes without active progress.",
+        "type": "integer",
+        "default": 25,
+        "minimum": 5,
+        "maximum": 240
+      },
+      {
+        "key": "notifyOnStall",
+        "title": "Notify on stalled work",
+        "description": "Show a desktop notification once when an in-progress item appears stalled.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "notifyOnNeedsYou",
+        "title": "Notify on Needs You",
+        "description": "Show a desktop notification once when a new bot item requires your input.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "slotCommand",
+        "title": "Slot status command",
+        "description": "Optional command that outputs JSON or a status table for a pool of local stack slots.",
+        "type": "string",
+        "default": "",
+        "placeholder": "e.g. make status"
+      },
+      {
+        "key": "slotWorkingDir",
+        "title": "Slot command directory",
+        "description": "Optional working directory used when running the slot status command.",
+        "type": "string",
+        "default": "",
+        "placeholder": "e.g. ~/projects/dev-stacks"
+      },
+      {
+        "key": "maxSlots",
+        "title": "Max slots",
+        "description": "Optional capacity limit used for the status bar pill and slot progress bar (0 disables the cap).",
+        "type": "integer",
+        "default": 0,
+        "minimum": 0,
+        "maximum": 64
+      }
+    ]
+  }
+}

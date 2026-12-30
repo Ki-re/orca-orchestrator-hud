@@ -1,0 +1,109 @@
+import { assert, test } from 'orca/testing'
+import type { HudItem, HudSlotPool, HudWorkspaceAgent } from './protocol'
+import { applyStallDetection, buildSummary, formatStatusBar } from './stall'
+
+const NOW = 1_700_005_000_000
+const MIN = 60_000
+
+function makeItem(overrides: Partial<HudItem> = {}): HudItem {
+  return {
+    id: '1',
+    bot: 'Coordinator',
+    title: 'APP-100 Fix webhook retries',
+    status: 'in-progress',
+    note: null,
+    latestComment: null,
+    doneMeans: null,
+    prUrls: [],
+    dispatchIds: [],
+    automationIds: [],
+    workspaceId: null,
+    terminalId: null,
+    updatedAt: NOW - 40 * MIN,
+    stalled: false,
+    stallMinutes: 0,
+    stallReason: null,
+    ...overrides
+  }
+}
+
+function makeAgent(overrides: Partial<HudWorkspaceAgent> = {}): HudWorkspaceAgent {
+  return {
+    id: 'a1',
+    workspaceId: 'ws-1',
+    workspaceName: 'slot-1',
+    branch: 'dev/app-100',
+    terminalId: 't-1',
+    sessionId: 's-1',
+    agent: 'claude',
+    title: 'APP-100 lead',
+    state: 'working',
+    stateStartedAt: NOW - 5 * MIN,
+    stageComment: null,
+    lastMessage: null,
+    prUrl: null,
+    totalTokens: null,
+    stalled: false,
+    stallMinutes: 0,
+    ...overrides
+  }
+}
+
+test('flags stale in-progress items when no working agent matches', () => {
+  const res = applyStallDetection([makeItem()], [], 25, NOW)
+  assert.equal(res.items[0].stalled, true)
+  assert.equal(res.items[0].stallMinutes, 40)
+  assert.match(res.items[0].stallReason ?? '', /No active agent seen/)
+})
+
+test('suppresses stall when a matching agent is actively working', () => {
+  const res = applyStallDetection([makeItem()], [makeAgent({ state: 'working' })], 25, NOW)
+  assert.equal(res.items[0].stalled, false)
+  assert.equal(res.items[0].stallMinutes, 0)
+})
+
+test('flags blocked agents past the stall threshold', () => {
+  const res = applyStallDetection(
+    [makeItem({ status: 'waiting' })],
+    [makeAgent({ state: 'blocked', stateStartedAt: NOW - 30 * MIN })],
+    25,
+    NOW
+  )
+  assert.equal(res.items[0].stalled, false)
+  assert.equal(res.agents[0].stalled, true)
+  assert.equal(res.agents[0].stallMinutes, 30)
+})
+
+test('builds summary and formats status bar within length limits', () => {
+  const slots: HudSlotPool = {
+    configured: true,
+    running: 4,
+    held: 5,
+    free: 5,
+    maxSlots: 9,
+    rows: [],
+    error: null
+  }
+  const idleBar = formatStatusBar(
+    buildSummary([], [], { configured: false, running: 0, held: 0, free: 0, maxSlots: 0, rows: [], error: null })
+  )
+  assert.equal(idleBar.text, 'HUD: idle')
+  assert.equal(idleBar.tone, 'neutral')
+
+  const busySummary = buildSummary(
+    [
+      makeItem({ id: '1', status: 'needs-you', stalled: false }),
+      makeItem({ id: '2', status: 'in-progress', stalled: true, stallMinutes: 35 }),
+      makeItem({ id: '3', status: 'waiting', stalled: false })
+    ],
+    [makeAgent({ state: 'working' })],
+    slots
+  )
+  const bar = formatStatusBar(busySummary)
+  assert.equal(bar.tone, 'danger')
+  assert.ok(bar.text.length <= 64)
+  assert.ok(bar.tooltip.length <= 256)
+  assert.match(bar.text, /1 stalled/)
+  assert.match(bar.text, /1 needs you/)
+  assert.match(bar.text, /4\/9 slots/)
+})

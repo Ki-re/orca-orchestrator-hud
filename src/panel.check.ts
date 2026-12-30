@@ -1,0 +1,190 @@
+import { defineCheck, hostError } from 'orca/testing'
+import type { HudSnapshot } from './protocol'
+
+const NOW = 1_700_020_000_000
+
+const emptySnapshot: HudSnapshot = {
+  updatedAt: NOW,
+  summary: {
+    needsYou: 0,
+    inProgress: 0,
+    waiting: 0,
+    working: 0,
+    blockedAgents: 0,
+    stalled: 0,
+    slotsRunning: 0,
+    maxSlots: 0
+  },
+  items: [],
+  agents: [],
+  slots: { configured: false, running: 0, held: 0, free: 0, maxSlots: 0, rows: [], error: null },
+  automations: [],
+  warnings: [],
+  settings: { botFilter: '', stallThresholdMinutes: 25, maxSlots: 0 }
+}
+
+const busySnapshot: HudSnapshot = {
+  updatedAt: NOW,
+  summary: {
+    needsYou: 1,
+    inProgress: 1,
+    waiting: 1,
+    working: 2,
+    blockedAgents: 0,
+    stalled: 0,
+    slotsRunning: 3,
+    maxSlots: 6
+  },
+  items: [
+    {
+      id: '1',
+      bot: 'Coordinator',
+      title: 'APP-12 Add cache metrics',
+      status: 'in-progress',
+      note: 'Implementing tests',
+      latestComment: null,
+      doneMeans: 'Merged',
+      prUrls: [],
+      dispatchIds: ['d-1'],
+      automationIds: [],
+      workspaceId: 'ws-1',
+      terminalId: 't-1',
+      updatedAt: NOW - 4 * 60_000,
+      stalled: false,
+      stallMinutes: 0,
+      stallReason: null
+    },
+    {
+      id: '2',
+      bot: 'Coordinator',
+      title: 'APP-14 Confirm rollout flag name',
+      status: 'needs-you',
+      note: 'Use enable_v2_cache?',
+      latestComment: null,
+      doneMeans: null,
+      prUrls: [],
+      dispatchIds: [],
+      automationIds: [],
+      workspaceId: null,
+      terminalId: null,
+      updatedAt: NOW - 8 * 60_000,
+      stalled: false,
+      stallMinutes: 0,
+      stallReason: null
+    },
+    {
+      id: '3',
+      bot: 'Coordinator',
+      title: 'APP-15 Clean up unused export',
+      status: 'waiting',
+      note: 'Waiting on review',
+      latestComment: null,
+      doneMeans: null,
+      prUrls: ['https://github.com/acme/api/pull/45'],
+      dispatchIds: [],
+      automationIds: ['auto-1'],
+      workspaceId: null,
+      terminalId: null,
+      updatedAt: NOW - 15 * 60_000,
+      stalled: false,
+      stallMinutes: 0,
+      stallReason: null
+    }
+  ],
+  agents: [
+    {
+      id: 'a-1',
+      workspaceId: 'ws-1',
+      workspaceName: 'slot-1',
+      branch: 'dev/app-12',
+      terminalId: 't-1',
+      sessionId: 's-1',
+      agent: 'claude',
+      title: 'APP-12 lead',
+      state: 'working',
+      stateStartedAt: NOW - 4 * 60_000,
+      stageComment: 'Running unit tests',
+      lastMessage: 'Checking cache hit path',
+      prUrl: null,
+      totalTokens: 18_500,
+      stalled: false,
+      stallMinutes: 0
+    }
+  ],
+  slots: {
+    configured: true,
+    running: 3,
+    held: 3,
+    free: 3,
+    maxSlots: 6,
+    rows: [
+      { slot: 's1', status: 'running', holder: 'alice', task: 'APP-12', running: true, held: true, reserved: false },
+      { slot: 's2', status: 'running', holder: 'base', task: 'shared', running: true, held: true, reserved: true }
+    ],
+    error: null
+  },
+  automations: [
+    {
+      id: 'auto-1',
+      name: 'Weekday EOD digest',
+      agent: 'claude',
+      schedule: '0 18 * * 1-5',
+      timezone: 'Europe/Madrid',
+      enabled: true,
+      nextRunAt: NOW + 60 * 60_000,
+      lastRunAt: NOW - 24 * 60 * 60_000
+    }
+  ],
+  warnings: [],
+  settings: { botFilter: 'Coordinator', stallThresholdMinutes: 25, maxSlots: 6 }
+}
+
+const stalledSnapshot: HudSnapshot = {
+  ...busySnapshot,
+  summary: { ...busySnapshot.summary, stalled: 1 },
+  items: [
+    {
+      ...busySnapshot.items[0],
+      stalled: true,
+      stallMinutes: 35,
+      stallReason: 'No active agent seen for 35m'
+    },
+    busySnapshot.items[1],
+    busySnapshot.items[2]
+  ]
+}
+
+export default defineCheck({
+  empty: {
+    requests: {
+      'hud.snapshot': () => emptySnapshot,
+      'hud.refresh': () => emptySnapshot
+    }
+  },
+  busy: {
+    requests: {
+      'hud.snapshot': () => busySnapshot,
+      'hud.refresh': () => busySnapshot
+    }
+  },
+  stalled: {
+    requests: {
+      'hud.snapshot': () => stalledSnapshot,
+      'hud.refresh': () => stalledSnapshot
+    }
+  },
+  slots: {
+    persisted: { plugin: { activeTab: 'slots' } },
+    requests: {
+      'hud.snapshot': () => busySnapshot,
+      'hud.refresh': () => busySnapshot
+    }
+  },
+  hostError: {
+    requests: {
+      'hud.snapshot': () => {
+        throw hostError('unavailable', 'Worker temporarily unavailable')
+      }
+    }
+  }
+})

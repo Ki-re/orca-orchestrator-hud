@@ -1,0 +1,412 @@
+import type {
+  AgentState,
+  HudItem,
+  HudSlot,
+  HudSlotPool,
+  HudWorkspaceAgent,
+  ItemStatus
+} from './protocol'
+
+export type WorktreeHint = {
+  workspaceId: string | null
+  name: string | null
+  path: string | null
+  branch: string | null
+  comment: string | null
+  prUrl: string | null
+  issueUrl: string | null
+  lastAsked: string | null
+  lastSaid: string | null
+  dispatchIds: string[]
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+function asString(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function asNumber(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const num = Number(value)
+    if (Number.isFinite(num)) return num
+    const parsed = Date.parse(value)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return null
+}
+
+export function parseTimestamp(value: unknown): number | null {
+  const num = asNumber(value)
+  if (num === null) return null
+  // Treat small Unix epoch values as seconds and normalize to milliseconds.
+  return num > 0 && num < 10_000_000_000 ? num * 1000 : num
+}
+
+export function unwrapOrcaEnvelope(raw: unknown): unknown {
+  const rec = asRecord(raw)
+  if (!rec) return raw
+  if ('result' in rec && ('ok' in rec || 'id' in rec || '_meta' in rec)) {
+    return rec.result
+  }
+  return raw
+}
+
+function pickArray(raw: unknown, keys: readonly string[]): unknown[] {
+  const unwrapped = unwrapOrcaEnvelope(raw)
+  if (Array.isArray(unwrapped)) return unwrapped
+  const rec = asRecord(unwrapped)
+  if (!rec) return []
+  for (const key of keys) {
+    if (Array.isArray(rec[key])) return rec[key] as unknown[]
+  }
+  return []
+}
+
+export function normalizeItemStatus(raw: unknown): ItemStatus {
+  const text = (asString(raw) ?? '').toLowerCase().replace(/[\s_]+/g, '-')
+  if (text === 'needs-you' || text === 'needsyou' || text === 'blocked' || text === 'attention') {
+    return 'needs-you'
+  }
+  if (text === 'in-progress' || text === 'inprogress' || text === 'active' || text === 'working') {
+    return 'in-progress'
+  }
+  if (text === 'waiting' || text === 'queued' || text === 'paused') return 'waiting'
+  if (text === 'done' || text === 'closed' || text === 'completed') return 'done'
+  if (text === 'canceled' || text === 'cancelled' || text === 'dropped') return 'canceled'
+  return 'planned'
+}
+
+export function normalizeAgentState(raw: unknown): AgentState {
+  const text = (asString(raw) ?? '').toLowerCase()
+  if (text === 'working' || text === 'running' || text === 'active' || text === 'busy') {
+    return 'working'
+  }
+  if (text === 'blocked' || text === 'permission' || text === 'needs-input' || text === 'needs-you') {
+    return 'blocked'
+  }
+  if (text === 'waiting' || text === 'paused') return 'waiting'
+  if (text === 'done' || text === 'completed' || text === 'finished') return 'done'
+  return 'idle'
+}
+
+export function parseBotList(raw: unknown): string[] {
+  const rows = pickArray(raw, ['bots', 'items', 'data'])
+  const names = new Set<string>()
+  for (const row of rows) {
+    if (typeof row === 'string') {
+      const name = row.trim()
+      if (name) names.add(name)
+      continue
+    }
+    const rec = asRecord(row)
+    const name = asString(rec?.name) ?? asString(rec?.id)
+    if (name) names.add(name)
+  }
+  return [...names]
+}
+
+function collectLinkStrings(value: unknown, out: string[]): void {
+  if (typeof value === 'string') {
+    out.push(value)
+    return
+  }
+  if (Array.isArray(value)) {
+    for (const entry of value) collectLinkStrings(entry, out)
+    return
+  }
+  const rec = asRecord(value)
+  if (!rec) return
+  for (const key of ['ref', 'url', 'href', 'link', 'value', 'id', 'target']) {
+    if (typeof rec[key] === 'string') out.push(rec[key] as string)
+  }
+}
+
+function extractPrUrl(text: string): string | null {
+  const urlMatch = text.match(/https?:\/\/(?:github\.com|gitlab\.com)\/[^\s)>\]"'`]+(?:\/pull\/\d+|\/-\/merge_requests\/\d+)/i)
+  if (urlMatch) return urlMatch[0]
+  const shortMatch = text.match(/^pr:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)$/i)
+  if (shortMatch) return `https://github.com/${shortMatch[1]}/pull/${shortMatch[2]}`
+  return null
+}
+
+function latestCommentText(rec: Record<string, unknown>): { text: string | null; at: number | null } {
+  const direct = asString(rec.latestComment) ?? asString(rec.lastComment)
+  if (direct) return { text: direct, at: null }
+  const directObj = asRecord(rec.latestComment) ?? asRecord(rec.lastComment)
+  if (directObj) {
+    return {
+      text: asString(directObj.text) ?? asString(directObj.body),
+      at: parseTimestamp(directObj.createdAt ?? directObj.updatedAt ?? directObj.at)
+    }
+  }
+  const list = Array.isArray(rec.comments) ? rec.comments : Array.isArray(rec.activity) ? rec.activity : []
+  for (let i = list.length - 1; i >= 0; i--) {
+    const entry = asRecord(list[i])
+    const text = asString(entry?.text) ?? asString(entry?.body) ?? asString(entry?.message)
+    if (text) {
+      return {
+        text,
+        at: parseTimestamp(entry?.createdAt ?? entry?.updatedAt ?? entry?.at ?? entry?.timestamp)
+      }
+    }
+  }
+  return { text: null, at: null }
+}
+
+export function parseBotItems(raw: unknown, defaultBot = 'bot'): HudItem[] {
+  const rows = pickArray(raw, ['items', 'rows', 'data'])
+  const items: HudItem[] = []
+  for (const row of rows) {
+    const rec = asRecord(row)
+    if (!rec) continue
+    const rawId = rec.number ?? rec.id ?? rec.key
+    const id = rawId === undefined || rawId === null ? '' : String(rawId).trim()
+    const title = asString(rec.title) ?? asString(rec.summary) ?? (id ? `Item ${id}` : '')
+    if (!id && !title) continue
+
+    const bot =
+      asString(rec.bot) ??
+      asString(rec.botName) ??
+      asString(asRecord(rec.assignee)?.name) ??
+      defaultBot
+
+    const linkStrings: string[] = []
+    collectLinkStrings(rec.links, linkStrings)
+    collectLinkStrings(rec.refs, linkStrings)
+    collectLinkStrings(rec.prs, linkStrings)
+    collectLinkStrings(rec.workers, linkStrings)
+    collectLinkStrings(rec.automations, linkStrings)
+    if (typeof rec.pr === 'string') linkStrings.push(rec.pr)
+    if (typeof rec.prUrl === 'string') linkStrings.push(rec.prUrl)
+    if (typeof rec.note === 'string') linkStrings.push(rec.note)
+
+    const comment = latestCommentText(rec)
+    if (comment.text) linkStrings.push(comment.text)
+
+    const prUrls = new Set<string>()
+    const dispatchIds = new Set<string>()
+    const automationIds = new Set<string>()
+    for (const s of linkStrings) {
+      const pr = extractPrUrl(s)
+      if (pr) prUrls.add(pr)
+      for (const match of s.matchAll(/dispatch:([A-Za-z0-9._-]+)/gi)) {
+        dispatchIds.add(match[1])
+      }
+      for (const match of s.matchAll(/automation:([A-Za-z0-9._-]+)/gi)) {
+        automationIds.add(match[1])
+      }
+    }
+
+    const updatedAt =
+      parseTimestamp(rec.updatedAt ?? rec.lastActivityAt ?? rec.changedAt ?? rec.modifiedAt) ??
+      comment.at ??
+      parseTimestamp(rec.createdAt)
+
+    items.push({
+      id: id || title,
+      bot,
+      title,
+      status: normalizeItemStatus(rec.status ?? rec.state),
+      note: asString(rec.note) ?? asString(rec.waitingOn) ?? asString(rec.question),
+      latestComment: comment.text,
+      doneMeans: asString(rec.doneMeans) ?? asString(rec.done_means),
+      prUrls: [...prUrls],
+      dispatchIds: [...dispatchIds],
+      automationIds: [...automationIds],
+      workspaceId: asString(rec.workspaceId) ?? asString(rec.worktreeId),
+      terminalId: asString(rec.terminalId),
+      updatedAt,
+      stalled: false,
+      stallMinutes: 0,
+      stallReason: null
+    })
+  }
+  return items
+}
+
+export function parseWorktreePs(raw: unknown): WorktreeHint[] {
+  const rows = pickArray(raw, ['worktrees', 'workspaces', 'rows', 'items'])
+  const hints: WorktreeHint[] = []
+  for (const row of rows) {
+    const rec = asRecord(row)
+    if (!rec) continue
+    const agents = Array.isArray(rec.agents) ? rec.agents : []
+    let lastAsked: string | null = null
+    let lastSaid: string | null = null
+    const dispatchIds = new Set<string>()
+    for (const a of agents) {
+      const ar = asRecord(a)
+      if (!ar) continue
+      lastAsked ??= asString(ar.lastAsked) ?? asString(ar.lastPrompt)
+      lastSaid ??= asString(ar.lastSaid) ?? asString(ar.lastAssistantMessage)
+      const disp = asString(ar.dispatchId)
+      if (disp) dispatchIds.add(disp.replace(/^dispatch:/i, ''))
+    }
+    const prRec = asRecord(rec.pr)
+    const prUrl =
+      asString(rec.prUrl) ??
+      asString(prRec?.url) ??
+      (typeof rec.pr === 'string' && extractPrUrl(rec.pr)) ??
+      null
+    const issueRec = asRecord(rec.issue) ?? asRecord(rec.linearIssue)
+    const issueUrl = asString(rec.issueUrl) ?? asString(issueRec?.url) ?? null
+
+    hints.push({
+      workspaceId: asString(rec.id) ?? asString(rec.workspaceId) ?? asString(rec.worktreeId),
+      name: asString(rec.displayName) ?? asString(rec.name) ?? asString(rec.workspace),
+      path: asString(rec.path),
+      branch: asString(rec.branch),
+      comment: asString(rec.comment) ?? asString(rec.statusComment),
+      prUrl,
+      issueUrl,
+      lastAsked,
+      lastSaid,
+      dispatchIds: [...dispatchIds]
+    })
+  }
+  return hints
+}
+
+export function parseAgentList(raw: unknown): HudWorkspaceAgent[] {
+  const rows = pickArray(raw, ['agents', 'sessions', 'rows', 'items'])
+  const result: HudWorkspaceAgent[] = []
+  for (const row of rows) {
+    const rec = asRecord(row)
+    if (!rec) continue
+    const sessionId = asString(rec.orcaSessionId) ?? asString(rec.sessionId)
+    const terminalId = asString(rec.terminalId) ?? asString(rec.handle)
+    const workspaceId = asString(rec.worktreeId) ?? asString(rec.workspaceId)
+    const id = sessionId ?? terminalId ?? asString(rec.paneKey) ?? asString(rec.id)
+    if (!id) continue
+    const updatedAt = parseTimestamp(rec.updatedAt ?? rec.stateStartedAt ?? rec.lastActivityAt) ?? Date.now()
+    result.push({
+      id,
+      workspaceId,
+      workspaceName: asString(rec.workspace) ?? asString(rec.workspaceName),
+      branch: asString(rec.branch),
+      terminalId,
+      sessionId,
+      agent: asString(rec.agent) ?? asString(rec.provider),
+      title: asString(rec.title) ?? asString(asRecord(rec.task)?.title),
+      state: normalizeAgentState(rec.state ?? rec.mainAgentState),
+      stateStartedAt: updatedAt,
+      stageComment: null,
+      lastMessage: asString(rec.lastAssistantMessage) ?? asString(rec.lastSaid),
+      prUrl: null,
+      totalTokens: asNumber(rec.totalTokens),
+      stalled: false,
+      stallMinutes: 0
+    })
+  }
+  return result
+}
+
+function classifySlotStatus(status: string, holder: string | null): {
+  running: boolean
+  held: boolean
+  reserved: boolean
+} {
+  const s = status.toLowerCase()
+  const h = (holder ?? '').toLowerCase()
+  const reserved = h === 'base' || s.includes('base') || s.includes('reserved')
+  const running = /\b(running|up|active|healthy|started)\b/.test(s)
+  const held =
+    reserved ||
+    /\b(held|claimed|busy|locked|in-use)\b/.test(s) ||
+    (h.length > 0 && h !== '-' && h !== 'none' && h !== 'free' && h !== 'available')
+  return { running, held, reserved }
+}
+
+function parseSlotRowsFromJson(raw: unknown): HudSlot[] | null {
+  let list: unknown[] | null = null
+  if (Array.isArray(raw)) {
+    list = raw
+  } else {
+    const rec = asRecord(raw)
+    if (rec && Array.isArray(rec.slots)) list = rec.slots
+  }
+  if (!list) return null
+  const rows: HudSlot[] = []
+  for (const entry of list) {
+    const rec = asRecord(entry)
+    if (!rec) continue
+    const slot = asString(rec.slot) ?? asString(rec.name) ?? asString(rec.id)
+    if (!slot) continue
+    const status = asString(rec.status) ?? asString(rec.state) ?? 'unknown'
+    const holder = asString(rec.holder) ?? asString(rec.owner) ?? asString(rec.lease)
+    const task = asString(rec.issue) ?? asString(rec.task) ?? asString(rec.branch)
+    const flags = classifySlotStatus(status, holder)
+    rows.push({ slot, status, holder, task, ...flags })
+  }
+  return rows
+}
+
+function stripAnsi(input: string): string {
+  return input.replace(/\x1b\[[0-9;]*m/g, '')
+}
+
+export function parseSlotOutput(stdout: string, maxSlots: number, configured = true): HudSlotPool {
+  if (!configured) {
+    return { configured: false, running: 0, held: 0, free: 0, maxSlots, rows: [], error: null }
+  }
+  const clean = stripAnsi(stdout).trim()
+  if (!clean) {
+    return { configured: true, running: 0, held: 0, free: Math.max(0, maxSlots), maxSlots, rows: [], error: null }
+  }
+
+  let rows: HudSlot[] | null = null
+  if (clean.startsWith('{') || clean.startsWith('[')) {
+    try {
+      rows = parseSlotRowsFromJson(JSON.parse(clean))
+    } catch {
+      rows = null
+    }
+  }
+
+  if (!rows) {
+    rows = []
+    const lines = clean.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+    let headerSeen = false
+    for (const line of lines) {
+      if (/^[-=+─│┌┐└┘├┤┬┴┼\s]+$/.test(line)) continue
+      const cols = line.split(/\t+|\s{2,}/).map((part) => part.trim()).filter(Boolean)
+      if (cols.length < 2) continue
+      const firstLower = cols[0].toLowerCase()
+      if (!headerSeen && (firstLower === 'slot' || firstLower === 'stack' || firstLower === 'name' || firstLower === '#')) {
+        headerSeen = true
+        continue
+      }
+      if (/^(total|summary|running:|note:)/i.test(line)) continue
+      const slot = cols[0]
+      const status = cols[1]
+      const holder = cols[2] && cols[2] !== '-' ? cols[2] : null
+      const task = cols.slice(3).filter((c) => c !== '-').join(' · ') || null
+      const flags = classifySlotStatus(status, holder)
+      rows.push({ slot, status, holder, task, ...flags })
+    }
+  }
+
+  const running = rows.filter((r) => r.running).length
+  const held = rows.filter((r) => r.held && !r.reserved).length
+  const totalSlots = maxSlots > 0 ? maxSlots : rows.length
+  const busyOrReserved = rows.filter((r) => r.running || r.held || r.reserved).length
+  const free = Math.max(0, totalSlots - busyOrReserved)
+
+  return {
+    configured: true,
+    running,
+    held,
+    free,
+    maxSlots,
+    rows,
+    error: null
+  }
+}
