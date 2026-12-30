@@ -2,6 +2,21 @@ export type ItemStatus = 'needs-you' | 'in-progress' | 'waiting' | 'planned' | '
 export type AgentState = 'working' | 'blocked' | 'needs-input' | 'waiting' | 'scheduled' | 'done' | 'idle'
 export type AutomationKind = 'schedule' | 'watcher'
 
+export type HudItemQuestionChoice = {
+  label: string
+  recommended: boolean
+}
+
+export type HudItemPrompt = {
+  prompt: string
+  options: HudItemQuestionChoice[]
+}
+
+export type HudItemQuestion = {
+  context: string | null
+  prompts: HudItemPrompt[]
+}
+
 export type HudItem = {
   id: string
   bot: string
@@ -15,6 +30,7 @@ export type HudItem = {
   issueUrl: string | null
   dispatchIds: string[]
   automationIds: string[]
+  itemQuestion: HudItemQuestion | null
   questionIds: string[]
   scheduledFor: number | null
   chatId: string | null

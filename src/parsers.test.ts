@@ -6,6 +6,7 @@ import {
   normalizeItemStatus,
   parseAgentList,
   parseAutomations,
+  parseBotItemQuestion,
   parseBotItems,
   parseBotList,
   parsePendingQuestions,
@@ -94,6 +95,48 @@ test('parses bot items with PR, dispatch, automation links, and comments', () =>
   assert.equal(items[1].scheduledFor, 1700000100000)
   assert.deepEqual(items[1].dispatchIds, ['ctx_def456', 'ctx_def_latest'])
   assert.deepEqual(items[1].automationIds, ['auto-9'])
+})
+
+test('parses structured bot-item questions from item history', () => {
+  const question = parseBotItemQuestion({
+    ok: true,
+    result: {
+      item: { question: null },
+      events: [
+        {
+          kind: 'commented',
+          data: {
+            ask: {
+              context: 'Normalize the mixed-language scorecard in place while preserving the English twin.',
+              questions: [
+                {
+                  prompt: 'Approve the production update?',
+                  options: [
+                    { label: 'Normalize in place' },
+                    { label: 'Archive the original' },
+                    { label: 'Hold off for review' }
+                  ],
+                  recommended: 0
+                },
+                {
+                  prompt: 'Handle the linked program?',
+                  options: [{ label: 'Leave untouched' }, { label: 'Draft fixes' }],
+                  recommended: 0
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  })
+  assert.ok(question)
+  assert.equal(question.context, 'Normalize the mixed-language scorecard in place while preserving the English twin.')
+  assert.equal(question.prompts.length, 2)
+  assert.equal(question.prompts[0].options[0].label, 'Normalize in place')
+  assert.equal(question.prompts[0].options[0].recommended, true)
+  assert.equal(question.prompts[0].options[1].recommended, false)
+  assert.equal(question.prompts[1].options[0].recommended, true)
 })
 
 test('separates PR watchers from recurring and one-time schedules', () => {

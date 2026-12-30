@@ -33,6 +33,7 @@ const sampleSnapshot: HudSnapshot = {
       issueUrl: 'https://linear.app/acme/issue/APP-101',
       dispatchIds: ['d-1'],
       automationIds: [],
+      itemQuestion: null,
       questionIds: [],
       scheduledFor: null,
       chatId: null,
@@ -56,6 +57,7 @@ const sampleSnapshot: HudSnapshot = {
       issueUrl: 'https://linear.app/acme/issue/APP-102',
       dispatchIds: [],
       automationIds: [],
+      itemQuestion: null,
       questionIds: [],
       scheduledFor: null,
       chatId: null,
@@ -79,6 +81,7 @@ const sampleSnapshot: HudSnapshot = {
       issueUrl: null,
       dispatchIds: [],
       automationIds: ['auto-1'],
+      itemQuestion: null,
       questionIds: [],
       scheduledFor: null,
       chatId: null,
@@ -243,7 +246,32 @@ test('separates queued and scheduled work, answers questions, and lists PR watch
     summary: { ...sampleSnapshot.summary, queued: 1, scheduled: 1 },
     items: [
       ...sampleSnapshot.items.map((item) =>
-        item.id === '2' ? { ...item, chatId: 'chat-2', questionIds: ['msg-1'] } : item
+        item.id === '2'
+          ? {
+              ...item,
+              chatId: 'chat-2',
+              questionIds: ['msg-1'],
+              itemQuestion: {
+                context: 'Normalize the mixed-language scorecard in place while preserving the existing English twin. The draft translates the judge prompt, schema keys, and enum values while keeping IDs and weights unchanged. It also uploads the English HTML page and verifies the resulting hash. Full implementation notes are available in the collapsed context.',
+                prompts: [
+                  {
+                    prompt: 'Approve the production update?',
+                    options: [
+                      { label: 'Normalize in place', recommended: true },
+                      { label: 'Hold for review', recommended: false }
+                    ]
+                  },
+                  {
+                    prompt: 'Handle the linked program?',
+                    options: [
+                      { label: 'Leave untouched', recommended: true },
+                      { label: 'Draft fixes', recommended: false }
+                    ]
+                  }
+                ]
+              }
+            }
+          : item
       ),
       {
         ...sampleSnapshot.items[2],
@@ -266,7 +294,7 @@ test('separates queued and scheduled work, answers questions, and lists PR watch
         id: 'msg-1',
         sender: 'ctx_abc123',
         subject: 'Question',
-        body: 'Approve the APP-102 rollout?',
+        body: `Approve the APP-102 rollout?\n\n${'Detailed implementation notes. '.repeat(12)}`,
         options: ['Approve', 'Hold'],
         runId: 'run-1',
         taskId: 'task-1',
@@ -308,7 +336,11 @@ test('separates queued and scheduled work, answers questions, and lists PR watch
   await view.select({ label: 'HUD sections' }, 'items')
   assert.ok(view.find({ label: 'Queued (1)' }))
   assert.ok(view.find({ label: 'Scheduled (1)' }))
-  await view.type({ label: 'Answer ctx_abc123' }, 'Approved; deploy it')
+  assert.ok(view.find({ label: 'Full context' }))
+  assert.ok(view.find({ label: 'Read full question' }))
+  assert.ok(view.find({ text: 'Approve the production update?' }))
+  assert.ok(view.find({ text: 'Normalize in place (recommended)' }))
+  await view.type({ label: 'Answer this worker' }, 'Approved; deploy it')
   await view.press({ text: 'Send answer' })
   assert.deepEqual(answers, [{ questionId: 'msg-1', body: 'Approved; deploy it', runId: 'run-1' }])
 

@@ -11,6 +11,7 @@ import {
   Heading,
   IconButton,
   Input,
+  Markdown,
   on,
   plugin,
   Progress,
@@ -296,6 +297,81 @@ function SummaryStrip({ snap }: { snap: HudSnapshot }) {
   )
 }
 
+function summarizeText(text: string): string {
+  const clean = text.trim()
+  const firstParagraph = clean.split(/\r?\n\s*\r?\n/, 1)[0]
+  if (firstParagraph.length <= 240) return firstParagraph
+  const shortened = firstParagraph.slice(0, 237)
+  const lastSpace = shortened.lastIndexOf(' ')
+  return `${(lastSpace > 100 ? shortened.slice(0, lastSpace) : shortened).trimEnd()}…`
+}
+
+function displaySubject(question: HudQuestion): string {
+  if (question.subject.trim().toLowerCase() !== 'question') return question.subject
+  const firstLine = question.body.trim().split(/\r?\n/, 1)[0].replace(/^[#>*\s\d.\-]+/, '').trim()
+  if (!firstLine) return 'Decision needed'
+  if (firstLine.length <= 100) return firstLine
+  return `${firstLine.slice(0, 97).trimEnd()}…`
+}
+
+function FormattedQuestionBody({ text, label }: { text: string; label: string }) {
+  const clean = text.trim()
+  const summary = summarizeText(clean)
+  return (
+    <Stack gap="xs">
+      <Text size="xs" muted>
+        {summary}
+      </Text>
+      {summary !== clean ? (
+        <Collapsible title={label}>
+          <Markdown content={clean} />
+        </Collapsible>
+      ) : null}
+    </Stack>
+  )
+}
+
+function ItemQuestionView({ item }: { item: HudItem }) {
+  const question = item.itemQuestion
+  if (!question) return null
+  return (
+    <Stack gap="xs">
+      {question.context ? <FormattedQuestionBody text={question.context} label="Full context" /> : null}
+      {question.prompts.map((prompt) => (
+        <Stack key={prompt.prompt} gap="xs">
+          <Text size="xs" weight="medium">
+            {prompt.prompt}
+          </Text>
+          <Row gap="xs" wrap>
+            {prompt.options.map((option) =>
+              item.chatId ? (
+                <Button
+                  key={option.label}
+                  size="xs"
+                  variant={option.recommended ? 'solid' : 'outline'}
+                  icon={option.recommended ? 'check' : undefined}
+                  onPress={() => openChatSafe(item.bot, item.chatId!)}
+                >
+                  {`${option.label}${option.recommended ? ' (recommended)' : ''}`}
+                </Button>
+              ) : (
+                <Text key={option.label} size="xs" muted>
+                  {`${option.label}${option.recommended ? ' (recommended)' : ''}`}
+                </Text>
+              )
+            )}
+          </Row>
+        </Stack>
+      ))}
+      {item.chatId ? (
+        <Text size="xs" muted>
+          Choices open the owning chat.
+        </Text>
+      ) : null}
+    </Stack>
+  )
+}
+
 function AnswerBox({ question }: { question: HudQuestion }) {
   const drafts = read(answerDraftsAtom)
   const answering = read(answeringAtom)
@@ -319,7 +395,7 @@ function AnswerBox({ question }: { question: HudQuestion }) {
         </Row>
       ) : null}
       <Textarea
-        label={`Answer ${question.sender}`}
+        label="Answer this worker"
         labelHidden
         rows={3}
         maxLength={4000}
@@ -352,15 +428,13 @@ function QuestionDetails({ question }: { question: HudQuestion }) {
     <Stack gap="xs">
       <Row justify="between" align="center" gap="xs">
         <Text size="xs" weight="medium">
-          {question.subject}
+          {displaySubject(question)}
         </Text>
         {question.createdAt ? <RelativeTime at={question.createdAt} format="short" muted /> : null}
       </Row>
+      <FormattedQuestionBody text={question.body} label="Read full question" />
       <Text size="xs" muted>
-        {question.body}
-      </Text>
-      <Text size="xs" muted>
-        {question.sender}
+        Worker question
       </Text>
       <AnswerBox question={question} />
     </Stack>
@@ -390,7 +464,9 @@ function TaskRow({ item, questions = [] }: { item: HudItem; questions?: HudQuest
       <Text size="sm" weight="medium">
         {item.title}
       </Text>
-      {detail ? (
+      {item.itemQuestion ? (
+        <ItemQuestionView item={item} />
+      ) : detail ? (
         <Text size="xs" muted truncate>
           {detail}
         </Text>

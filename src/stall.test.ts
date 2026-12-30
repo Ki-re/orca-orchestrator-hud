@@ -19,6 +19,7 @@ function makeItem(overrides: Partial<HudItem> = {}): HudItem {
     issueUrl: null,
     dispatchIds: [],
     automationIds: [],
+    itemQuestion: null,
     questionIds: [],
     scheduledFor: null,
     chatId: null,

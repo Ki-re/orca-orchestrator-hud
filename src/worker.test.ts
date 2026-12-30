@@ -181,6 +181,26 @@ test('controller merges bot items, slots, stall notifications, and live agent ev
       })
     },
     'agent list': { ok: true, stdout: JSON.stringify({ ok: true, result: [] }) },
+    'bot item show': {
+      ok: true,
+      stdout: JSON.stringify({
+        ok: true,
+        result: {
+          item: { question: null },
+          events: [
+            {
+              kind: 'commented',
+              data: {
+                ask: {
+                  context: 'Choose the APP-2 rollout mode.',
+                  questions: [{ prompt: 'Approve APP-2?', options: [{ label: 'Approve' }, { label: 'Hold' }], recommended: 0 }]
+                }
+              }
+            }
+          ]
+        }
+      })
+    },
     'automations list': {
       ok: true,
       stdout: JSON.stringify({
@@ -250,6 +270,8 @@ test('controller merges bot items, slots, stall notifications, and live agent ev
   assert.deepEqual(slotCalls, [{ cwd: '/tmp/slots', timeoutMs: 30_000 }])
   assert.equal(first.questions[0].itemId, 'Coordinator:2')
   assert.deepEqual(first.items[1].questionIds, ['msg-1'])
+  assert.equal(first.items[1].itemQuestion?.context, 'Choose the APP-2 rollout mode.')
+  assert.equal(first.items[1].itemQuestion?.prompts[0].options[0].recommended, true)
   assert.equal(first.automations[0].kind, 'schedule')
   assert.equal(first.automations[1].kind, 'watcher')
   assert.equal(first.automations[1].deadlineAt, NOW + 2 * 60 * MIN)

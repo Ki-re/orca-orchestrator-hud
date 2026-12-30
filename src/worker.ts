@@ -10,6 +10,7 @@ import {
   extractIssueKey,
   parseAgentList,
   parseAutomations,
+  parseBotItemQuestion,
   parseBotItems,
   parseBotList,
   parsePendingQuestions,
@@ -578,7 +579,14 @@ export function createWorkerController(orca: OrcaWorkerApi, deps: WorkerDeps = {
 
     for (const botName of targetBots) {
       const raw = await runCliJson(['bot', 'item', 'list', '--bot', botName, '--limit', '100', '--json'], warnings, `items (${botName})`)
-      if (raw !== null) items.push(...parseBotItems(raw, botName))
+      if (raw === null) continue
+      const parsed = parseBotItems(raw, botName)
+      await Promise.all(parsed.map(async (item) => {
+        if (item.status !== 'needs-you') return
+        const detailed = await runCliJson(['bot', 'item', 'show', item.id, '--json'], warnings, `item ${item.id}`)
+        if (detailed !== null) item.itemQuestion = parseBotItemQuestion(detailed) ?? item.itemQuestion
+      }))
+      items.push(...parsed)
     }
 
     const hints = worktreeRaw ? parseWorktreePs(worktreeRaw) : []

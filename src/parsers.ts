@@ -2,6 +2,7 @@ import type {
   AgentState,
   HudAutomation,
   HudItem,
+  HudItemQuestion,
   HudQuestion,
   HudSlot,
   HudSlotPool,
@@ -232,6 +233,54 @@ function latestCommentText(rec: Record<string, unknown>): { text: string | null;
   return { text: null, at: null }
 }
 
+function parseQuestionCandidate(candidate: unknown): HudItemQuestion | null {
+  const direct = asRecord(candidate)
+  const rec = asRecord(direct?.ask) ?? direct
+  if (!rec) return null
+  const context = asString(rec.context) ?? asString(rec.gist) ?? asString(rec.text)
+  const promptRows = Array.isArray(rec.questions)
+    ? rec.questions
+    : Array.isArray(rec.decisions)
+      ? rec.decisions
+      : []
+  const prompts = promptRows.flatMap((entry) => {
+    const prompt = asRecord(entry)
+    if (!prompt) return []
+    const text = asString(prompt.prompt) ?? asString(prompt.question) ?? asString(prompt.label) ?? asString(prompt.title)
+    if (!text) return []
+    const rawOptions = Array.isArray(prompt.options) ? prompt.options : Array.isArray(prompt.choices) ? prompt.choices : []
+    const options = rawOptions.flatMap((option, index) => {
+      const optionRec = asRecord(option)
+      const label = asString(option) ?? asString(optionRec?.label) ?? asString(optionRec?.text) ?? asString(optionRec?.title)
+      if (!label) return []
+      const recommended =
+        optionRec?.recommended === true ||
+        (typeof prompt.recommended === 'number' && prompt.recommended === index) ||
+        (typeof prompt.recommended === 'string' && prompt.recommended === label)
+      return [{ label, recommended }]
+    })
+    return [{ prompt: text, options }]
+  })
+  if (!context && prompts.length === 0) return null
+  return { context, prompts }
+}
+
+export function parseBotItemQuestion(raw: unknown): HudItemQuestion | null {
+  const root = asRecord(unwrapOrcaEnvelope(raw))
+  if (!root) return null
+  const item = asRecord(root.item)
+  const direct = parseQuestionCandidate(item?.question ?? root.question ?? root)
+  if (direct) return direct
+  const events = Array.isArray(root.events) ? root.events : []
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = asRecord(events[index])
+    const data = asRecord(event?.data)
+    const parsed = parseQuestionCandidate(data?.ask ?? data?.question)
+    if (parsed) return parsed
+  }
+  return null
+}
+
 export function parseBotItems(raw: unknown, defaultBot = 'bot'): HudItem[] {
   const rows = pickArray(raw, ['items', 'rows', 'data'])
   const items: HudItem[] = []
@@ -315,6 +364,7 @@ export function parseBotItems(raw: unknown, defaultBot = 'bot'): HudItem[] {
       issueUrl: explicitIssueUrl,
       dispatchIds: [...dispatchIds],
       automationIds: [...automationIds],
+      itemQuestion: parseBotItemQuestion(rec.question),
       questionIds: [],
       scheduledFor: parseTimestamp(rec.snoozedUntil),
       chatId: asString(asRecord(rec.chat)?.id),
