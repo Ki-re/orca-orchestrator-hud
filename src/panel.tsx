@@ -801,6 +801,7 @@ function SlotsTab({ snap }: { snap: HudSnapshot }) {
 
 const scheduleColumns: TableColumn[] = [
   { key: 'name', label: 'Name', width: 'auto', minWidth: 'sm' },
+  { key: 'agent', label: 'Agent', width: 'xs' },
   { key: 'state', label: 'State', width: 'xs' },
   { key: 'schedule', label: 'Schedule', width: 'sm', hideBelow: 'sm' },
   { key: 'next', label: 'Next', width: 'xs' }
@@ -808,6 +809,7 @@ const scheduleColumns: TableColumn[] = [
 
 const watcherColumns: TableColumn[] = [
   { key: 'name', label: 'Pull request', width: 'auto', minWidth: 'sm' },
+  { key: 'agent', label: 'Agent', width: 'xs' },
   { key: 'state', label: 'State', width: 'xs' },
   { key: 'trigger', label: 'Triggers', width: 'sm', hideBelow: 'sm' },
   { key: 'last', label: 'Deadline', width: 'xs' }
@@ -834,6 +836,7 @@ function SchedulesTab({ snap }: { snap: HudSnapshot }) {
     key: auto.id,
     cells: {
       name: auto.name,
+      agent: auto.agent,
       state: auto.enabled ? 'Enabled' : 'Paused',
       schedule: auto.schedule ?? 'One shot',
       next: auto.nextRunAt ?? auto.deadlineAt
@@ -874,6 +877,7 @@ function WatchersTab({ snap }: { snap: HudSnapshot }) {
     key: auto.id,
     cells: {
       name: auto.name,
+      agent: auto.agent,
       state: auto.enabled ? 'Watching' : 'Paused',
       trigger: auto.trigger ?? 'Event',
       last: auto.deadlineAt ? { type: 'relative', at: auto.deadlineAt, format: 'short' } : '—'
